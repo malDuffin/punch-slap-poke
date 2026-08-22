@@ -1,6 +1,6 @@
 export type HandMode = "punch" | "slap" | "poke";
 
-export type GamePhase = "booting" | "menu" | "tutorial" | "readying" | "playing" | "paused" | "waveClear" | "gameover" | "victory";
+export type GamePhase = "booting" | "menu" | "tutorial" | "readying" | "playing" | "paused" | "waveClear" | "gameover" | "victory" | "calibrate";
 
 export type PlatformKind = "desktop" | "mobile" | "xr";
 
@@ -99,6 +99,19 @@ export interface HudState {
   tutorialProgress?: number;
   tutorialNeed?: number;
   tutorialWaving?: boolean;
+  /** Sandbox-only pose recorder (grok-sandbox / local vite) */
+  sandboxTools?: boolean;
+  poseCal?: {
+    i: number;
+    total: number;
+    kind: string;
+    title: string;
+    prompt: string;
+    stage: "countdown" | "hold" | "done";
+    countdown: number | null;
+    haveL: boolean;
+    haveR: boolean;
+  } | null;
 }
 
 /** Full-screen funny feedback for camera punch / slap motions */

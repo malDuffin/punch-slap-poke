@@ -51,6 +51,18 @@ import { HandCameraTracker, trackedHandToOverlay, type HandTrackFrame } from "./
 import type { GameCallbacks, GamePhase, HandMode, HudState, MotionCue, PlatformKind } from "./types";
 import { sharedPhysics } from "./physics";
 import {
+	isGrokSandboxHost,
+	POSE_CAL_ORDER,
+	POSE_CAL_META,
+	XR_HAND_JOINTS,
+	recordHandFromPoses,
+	recordHandFromLandmarks,
+	averageHandRecs,
+	mergeCalibratedPose,
+	clearPoseCal,
+	poseCalRevision,
+} from "./poseCal";
+import {
 	isHeadsetLike,
 	isEmbeddedInIframe,
 	isAppleVisionProLikely,
@@ -245,6 +257,12 @@ export class GloveFightEngine {
 	poseGuideL = null;
 	poseGuideR = null;
 	poseGuideKind = null;
+	poseCal = null;
+	_calibrateQueued = false;
+	xrHandSrcL = null;
+	xrHandSrcR = null;
+	xrCalFrame = null;
+	xrCalRef = null;
 	waveDemoL = null;
 	waveDemoR = null;
 	bootReady = false;
@@ -734,6 +752,18 @@ export class GloveFightEngine {
 					jiggle: e.jiggle || 0,
 				};
 			};
+			w.__gfStartPoseCal = () => {
+				this.startPoseCalibrate();
+				return { phase: this.phase, sandbox: isGrokSandboxHost() };
+			};
+			w.__gfCancelPoseCal = () => {
+				this.cancelPoseCalibrate();
+				return { phase: this.phase };
+			};
+			w.__gfResetPoseCal = () => {
+				this.resetPoseCalibrate();
+				return { phase: this.phase };
+			};
 		}
 	}
 	dispose() {
@@ -1000,9 +1030,11 @@ export class GloveFightEngine {
 
 	ensurePoseGuides(kind) {
 		const ready = poseGuidesReady();
+		const rev = poseCalRevision();
 		if (this.poseGuideKind === kind && this.poseGuideL && this.poseGuideR) {
 			const skinned = this.poseGuideL.userData.skinnedReady && this.poseGuideR.userData.skinnedReady;
-			if (skinned || !ready) return;
+			const sameCal = this.poseGuideL.userData.calRev === rev;
+			if ((skinned || !ready) && sameCal) return;
 			this.clearPoseGuides();
 		} else {
 			this.clearPoseGuides();
@@ -1011,6 +1043,8 @@ export class GloveFightEngine {
 		this.poseGuideKind = kind;
 		this.poseGuideL = makeTutorialPoseGuide(kind, "L");
 		this.poseGuideR = makeTutorialPoseGuide(kind, "R");
+		this.poseGuideL.userData.calRev = poseCalRevision();
+		this.poseGuideR.userData.calRev = poseCalRevision();
 		this.scene.add(this.poseGuideL);
 		this.scene.add(this.poseGuideR);
 	}
@@ -1142,9 +1176,11 @@ export class GloveFightEngine {
 	}
 
 	updatePoseGuides() {
-		const kind = this.phase === "tutorial" && (this.tutorialLockMode === "punch" || this.tutorialLockMode === "slap" || this.tutorialLockMode === "poke" || this.tutorialLockMode === "heart")
-			? this.tutorialLockMode
-			: null;
+		const kind = this.phase === "calibrate" && this.poseCal
+			? POSE_CAL_ORDER[this.poseCal.i]
+			: (this.phase === "tutorial" && (this.tutorialLockMode === "punch" || this.tutorialLockMode === "slap" || this.tutorialLockMode === "poke" || this.tutorialLockMode === "heart")
+				? this.tutorialLockMode
+				: null);
 		if (!kind) {
 			this.clearPoseGuides();
 			return;
@@ -1179,7 +1215,9 @@ export class GloveFightEngine {
 				}
 			}
 			placePoseGuide(g, pos, q, 0.18);
-			const matched = this.isTutorialShape(side, kind);
+			const matched = this.phase === "calibrate"
+				? !!(this.poseCal && (side === "L" ? this.poseCal.haveL : this.poseCal.haveR))
+				: this.isTutorialShape(side, kind);
 			g.traverse((o) => {
 				if (!o.isMesh || !o.material) return;
 				const mats = Array.isArray(o.material) ? o.material : [o.material];
@@ -1195,6 +1233,179 @@ export class GloveFightEngine {
 				}
 			});
 			g.visible = true;
+		}
+	}
+
+	isSandboxTools() {
+		return isGrokSandboxHost();
+	}
+
+	startPoseCalibrate() {
+		if (!isGrokSandboxHost()) return;
+		this.audio.unlock?.();
+		this.audio.click?.();
+		this.poseCal = {
+			i: 0,
+			stage: "countdown",
+			t: 3,
+			samplesL: [],
+			samplesR: [],
+			haveL: false,
+			haveR: false,
+			savedAt: 0,
+		};
+		this.countdownT = 3;
+		this.setPhase("calibrate");
+		this.ensurePoseGuides("punch");
+		const meta = POSE_CAL_META.punch;
+		this.pushMsg(meta.title + " — get ready", 1.4);
+		if (!this.xrActive && (this.xrHeadset || this.xrModeVr)) {
+			this._calibrateQueued = true;
+			this.enterXR("vr");
+		} else if (!this.xrActive && !this.cameraHands) {
+			void this.enableCameraHands();
+		}
+		this.paintXrHud(true);
+		this.emitHud();
+	}
+
+	cancelPoseCalibrate() {
+		this.poseCal = null;
+		this.countdownT = null;
+		this.clearPoseGuides();
+		this.setPhase("menu");
+		this.pushMsg("Shape setup cancelled", 1.2);
+	}
+
+	resetPoseCalibrate() {
+		clearPoseCal();
+		this.clearPoseGuides();
+		this.pushMsg("Hand shapes reset to defaults", 1.4);
+		this.emitHud();
+	}
+
+	captureCalHand(side) {
+		if (this.xrActive && this.xrCalFrame && this.xrCalRef) {
+			const hand = side === "L" ? this.xrHandSrcL : this.xrHandSrcR;
+			if (!hand) return null;
+			const poses = {};
+			for (const name of XR_HAND_JOINTS) {
+				const j = hand.get?.(name) || (hand.get && hand.get(name));
+				if (!j) continue;
+				const pose = safeGetJointPose(this.xrCalFrame, j, this.xrCalRef);
+				if (!pose) continue;
+				const p = pose.transform.position;
+				const o = pose.transform.orientation;
+				poses[name] = {
+					p: new THREE.Vector3(p.x, p.y, p.z),
+					q: new THREE.Quaternion(o.x, o.y, o.z, o.w),
+				};
+			}
+			return recordHandFromPoses(poses);
+		}
+		const fr = this.lastTrackFrame;
+		const h = fr?.hands?.find((x) => x.side === side);
+		if (h?.landmarks) return recordHandFromLandmarks(h.landmarks);
+		return null;
+	}
+
+	tickPoseCal(dt) {
+		if (this.phase !== "calibrate" || !this.poseCal) return;
+		this.updatePoseGuides();
+		const st = this.poseCal;
+		const kind = POSE_CAL_ORDER[st.i];
+		const meta = POSE_CAL_META[kind];
+		const L = this.captureCalHand("L");
+		const R = this.captureCalHand("R");
+		st.haveL = !!L;
+		st.haveR = !!R;
+
+		if (st.stage === "countdown") {
+			st.t -= dt;
+			const n = Math.max(1, Math.min(3, Math.ceil(st.t)));
+			if (n !== this.countdownT) {
+				this.countdownT = n;
+				if (this.audio.countdown) this.audio.countdown(String(n));
+				else this.audio.click?.();
+				this.pushMsg(String(n), 0.9);
+				this.paintXrHud(true);
+				this.emitHud();
+			}
+			if (st.t <= 0) {
+				st.stage = "hold";
+				st.t = 1.6;
+				st.samplesL = [];
+				st.samplesR = [];
+				this.countdownT = null;
+				this.pushMsg(meta.prompt, 1.6);
+				this.paintXrHud(true);
+				this.emitHud();
+			}
+			return;
+		}
+
+		if (st.stage === "hold") {
+			if (L) st.samplesL.push(L);
+			if (R) st.samplesR.push(R);
+			st.t -= dt;
+			if (st.t > 0) {
+				if (this.time - (st.hudAt || 0) > 0.25) {
+					st.hudAt = this.time;
+					this.paintXrHud(true);
+					this.emitHud();
+				}
+				return;
+			}
+			if ((st.samplesL.length < 4 || st.samplesR.length < 4) && (st.waited || 0) < 4) {
+				st.t = 1.2;
+				st.waited = (st.waited || 0) + 1;
+				this.pushMsg("Show both hands", 1.1);
+				this.paintXrHud(true);
+				this.emitHud();
+				return;
+			}
+			const recL = averageHandRecs(st.samplesL);
+			const recR = averageHandRecs(st.samplesR);
+			if (recL && recR) {
+				mergeCalibratedPose(kind, recL, recR);
+				this.clearPoseGuides();
+				this.ensurePoseGuides(kind);
+				this.pushMsg(meta.title + " saved", 0.9);
+			} else {
+				this.pushMsg("Couldn’t see both hands — skipped " + meta.title, 1.2);
+			}
+			st.i += 1;
+			st.waited = 0;
+			if (st.i >= POSE_CAL_ORDER.length) {
+				st.stage = "done";
+				st.t = 1.4;
+				this.countdownT = null;
+				this.pushMsg("Hand shapes saved", 1.6);
+				this.paintXrHud(true);
+				this.emitHud();
+				return;
+			}
+			st.stage = "countdown";
+			st.t = 3;
+			st.samplesL = [];
+			st.samplesR = [];
+			this.countdownT = 3;
+			const next = POSE_CAL_META[POSE_CAL_ORDER[st.i]];
+			this.pushMsg(next.title + " — get ready", 1.2);
+			this.paintXrHud(true);
+			this.emitHud();
+			return;
+		}
+
+		if (st.stage === "done") {
+			st.t -= dt;
+			if (st.t <= 0) {
+				this.poseCal = null;
+				this.countdownT = null;
+				this.clearPoseGuides();
+				this.setPhase("menu");
+				this.pushMsg("Tutorial ghosts will use your shapes", 2);
+			}
 		}
 	}
 
@@ -2083,13 +2294,17 @@ export class GloveFightEngine {
 			}
 			this.syncXrGloves();
 			for (const g of this.xrGripModels || []) if (g) g.visible = false;
-			if (this.phase === "menu" || this.phase === "gameover") this.startGame();
+			if (this.phase === "calibrate" || this._calibrateQueued) {
+				this._calibrateQueued = false;
+				this.layoutXrCountdownHud(true);
+				this.paintXrHud(true);
+			} else if (this.phase === "menu" || this.phase === "gameover") this.startGame();
 			else if (this.phase === "victory" || this.phase === "waveClear") this.continueFromWaveClear();
 			else if (this.phase === "paused") this.setPhase("playing");
 			if (this.phase === "tutorial") {
 				this.layoutXrCountdownHud(true);
 				this.paintXrHud(true);
-			} else if (this.phase !== "readying") {
+			} else if (this.phase !== "readying" && this.phase !== "calibrate") {
 				const label = usedMode === "immersive-ar" ? "AR" : "VR";
 				this.pushMsg(label + " ready · hands on · thrust to punch", 3.0);
 			}
@@ -3057,6 +3272,10 @@ export class GloveFightEngine {
 				this.trackXRMotion(side, this.xrRefToWorld(pose.transform.position), pose.transform.orientation, dt);
 			}
 		}
+		this.xrCalFrame = frame;
+		this.xrCalRef = refSpace;
+		this.xrHandSrcL = xrHandL;
+		this.xrHandSrcR = xrHandR;
 		const wasHands = this.xrUsingHands;
 		this.xrUsingHands = sawHand;
 		if (wasHands && !sawHand) {
@@ -4741,7 +4960,9 @@ export class GloveFightEngine {
 		const phase = this.phase;
 		const canCont = (phase === "waveClear" || phase === "victory") && this.time >= (this.waveClearReadyAt || 0);
 		const msg = this.message || "";
-		const key = phase + "|" + this.wave + "|" + canCont + "|" + msg + "|" + Math.floor(this.score) + "|" + this.xrActive + "|" + (this.messageT > 0) + "|" + (this.xrIntroBeat || "") + "|" + (this.tutorialStep || "") + "|" + Math.floor((this.tutorialCount || 0) * 10) + "|" + Math.floor((this.waveMeter || 0) * 12) + "|" + (this.waveWaving ? 1 : 0);
+		const cal = this.poseCal;
+		const calKey = cal ? `${cal.stage}|${cal.i}|${cal.haveL ? 1 : 0}|${cal.haveR ? 1 : 0}|${Math.ceil(cal.t || 0)}` : "";
+		const key = phase + "|" + this.wave + "|" + canCont + "|" + msg + "|" + Math.floor(this.score) + "|" + this.xrActive + "|" + (this.messageT > 0) + "|" + (this.xrIntroBeat || "") + "|" + (this.tutorialStep || "") + "|" + Math.floor((this.tutorialCount || 0) * 10) + "|" + Math.floor((this.waveMeter || 0) * 12) + "|" + (this.waveWaving ? 1 : 0) + "|" + calKey;
 		if (!force && key === this.xrHudLastKey) return;
 		this.xrHudLastKey = key;
 		const c = this.xrHudCanvas;
@@ -4756,6 +4977,7 @@ export class GloveFightEngine {
 			phase === "victory" ||
 			phase === "readying" ||
 			phase === "tutorial" ||
+			phase === "calibrate" ||
 			(!!msg && this.messageT > 0);
 		if (this.xrHud) this.xrHud.visible = !!(this.xrActive && showPanel);
 		if (!showPanel) {
@@ -4768,7 +4990,7 @@ export class GloveFightEngine {
 		const pad = 56;
 		const innerW = W - pad * 2;
 		const waveStep = phase === "tutorial" && this.tutorialStep === "wave";
-		const countdownLook = phase === "readying" || (phase === "tutorial" && this.tutorialStep === "countdown");
+		const countdownLook = phase === "readying" || (phase === "tutorial" && this.tutorialStep === "countdown") || (phase === "calibrate" && this.poseCal?.stage === "countdown");
 
 		ctx.fillStyle = "rgba(12, 20, 32, 0.28)";
 		ctx.strokeStyle = "rgba(255, 255, 255, 0.42)";
@@ -4799,10 +5021,27 @@ export class GloveFightEngine {
 			sub = "Punch to keep going";
 			foot = "Score " + Math.floor(this.score).toLocaleString();
 		} else if (countdownLook) {
-			const beat = this.xrIntroBeat || "3";
+			const beat = phase === "calibrate"
+				? String(this.countdownT != null ? Math.max(1, Math.ceil(this.countdownT)) : "3")
+				: (this.xrIntroBeat || "3");
 			title = beat === "GO" ? "GO!" : beat;
-			sub = beat === "GO" ? "Fight!" : "Get ready";
-			foot = "Punch the bad guys";
+			sub = phase === "calibrate"
+				? (POSE_CAL_META[POSE_CAL_ORDER[Math.min(this.poseCal?.i || 0, POSE_CAL_ORDER.length - 1)]]?.prompt || "Get ready")
+				: (beat === "GO" ? "Fight!" : "Get ready");
+			foot = phase === "calibrate" ? "Both hands" : "Punch the bad guys";
+		} else if (phase === "calibrate") {
+			const st = this.poseCal;
+			const idx = Math.min(Math.max(0, st?.i || 0), POSE_CAL_ORDER.length - 1);
+			const meta = POSE_CAL_META[POSE_CAL_ORDER[idx]];
+			if (st?.stage === "done") {
+				title = "SAVED";
+				sub = "Tutorial ghosts will use your shapes";
+				foot = "Back to menu…";
+			} else {
+				title = (meta?.title || "SHAPE").toUpperCase();
+				sub = meta?.prompt || "Hold both hands in this shape";
+				foot = `${(st?.i || 0) + 1} / 4  ·  ${st?.haveL ? "L ✓" : "L …"}   ${st?.haveR ? "R ✓" : "R …"}`;
+			}
 		} else if (phase === "tutorial") {
 			const spec = this.tutorialSpec();
 			title = spec?.title || "TUTORIAL";
@@ -5008,6 +5247,20 @@ export class GloveFightEngine {
 			tutorialProgress: this.phase === "tutorial" && this.tutorialStep === "wave" ? (this.waveMeter || 0) : (this.tutorialCount || 0),
 			tutorialNeed: this.tutorialNeed || 0,
 			tutorialWaving: this.phase === "tutorial" && this.tutorialStep === "wave" ? !!this.waveWaving : false,
+			sandboxTools: isGrokSandboxHost(),
+			poseCal: this.phase === "calibrate" && this.poseCal ? {
+				i: this.poseCal.i,
+				total: POSE_CAL_ORDER.length,
+				kind: POSE_CAL_ORDER[Math.min(Math.max(0, this.poseCal.i), POSE_CAL_ORDER.length - 1)],
+				title: POSE_CAL_META[POSE_CAL_ORDER[Math.min(Math.max(0, this.poseCal.i), POSE_CAL_ORDER.length - 1)]].title,
+				prompt: POSE_CAL_META[POSE_CAL_ORDER[Math.min(Math.max(0, this.poseCal.i), POSE_CAL_ORDER.length - 1)]].prompt,
+				stage: this.poseCal.stage,
+				countdown: this.poseCal.stage === "countdown"
+					? (this.countdownT != null ? Math.max(1, Math.ceil(this.countdownT)) : Math.max(1, Math.min(3, Math.ceil(this.poseCal.t))))
+					: null,
+				haveL: !!this.poseCal.haveL,
+				haveR: !!this.poseCal.haveR,
+			} : null,
 		});
 	}
 	beginWave(n) {
@@ -6765,6 +7018,7 @@ export class GloveFightEngine {
 	tryAttack(hand, opts = {}) {
 		if (this.walkLeverGrabSide === hand) return;
 		if (this.phase === "paused") return;
+		if (this.phase === "calibrate") return;
 		if (this.tutorialInputLocked()) return;
 		if (this.phase === "tutorial") {
 			if (this.tutorialLockMode === "heart" || this.tutorialLockMode === "wave" || this.tutorialStep === "wave" || this.tutorialStep === "enter" || this.tutorialStep === "countdown") return;
@@ -8177,6 +8431,7 @@ export class GloveFightEngine {
 			}
 		}
 		if (this.phase !== "playing" && this.phase !== "tutorial") {
+			if (this.phase === "calibrate") this.tickPoseCal(dt);
 			if (this.xrActive && this.phase === "readying") this.tickXrCountdown(dt);
 			if (!this.xrActive && this.phase !== "paused") {
 				this.yaw -= this.lookX + this.gamepadLookX;

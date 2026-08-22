@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Radio,
+  Scan,
   Scissors,
   Users,
   Volume2,
@@ -20,6 +21,7 @@ import { GloveFightEngine, isXrHeadsetBrowser } from "./engine";
 import { CameraTrackPip } from "./CameraTrackPip";
 import { MotionCueOverlay } from "./MotionCueOverlay";
 import { MODE_META, type HandMode, type HudState, type MotionCue } from "./types";
+import { isGrokSandboxHost } from "./poseCal";
 import {
   applyDebugging,
   initDebuggingFromPreference,
@@ -89,6 +91,7 @@ function buildInitialHud(): HudState {
     tutorialHint: "",
     tutorialProgress: 0,
     tutorialNeed: 0,
+    sandboxTools: isGrokSandboxHost(),
   };
 }
 
@@ -237,6 +240,9 @@ export function GloveFight() {
     engineRef.current?.clearXrError?.();
   }, []);
   const toggleCamera = useCallback(() => void engineRef.current?.toggleCameraHands(), []);
+  const startPoseCal = useCallback(() => engineRef.current?.startPoseCalibrate(), []);
+  const cancelPoseCal = useCallback(() => engineRef.current?.cancelPoseCalibrate(), []);
+  const resetPoseCal = useCallback(() => engineRef.current?.resetPoseCalibrate(), []);
   const toggleMute = useCallback(() => {
     engineRef.current?.toggleMute();
     setMuted((m) => !m);
@@ -476,6 +482,82 @@ export function GloveFight() {
                 {hud.tutorialHint}
               </p>
             )}
+          </div>
+        </div>
+      )}
+
+      {hud.phase === "calibrate" && !hud.xrActive && (
+        <div className="pointer-events-none absolute inset-x-0 top-[8%] z-50 flex justify-center px-4">
+          <div className="pointer-events-auto w-full max-w-md rounded-[var(--radius-xl)] border border-accent/40 bg-surface/92 px-5 py-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.5)] backdrop-blur-md">
+            <p className="text-[11px] font-semibold tracking-[0.22em] text-accent uppercase">
+              Sandbox · shape setup
+            </p>
+            <h2 className="mt-1 font-display text-2xl font-semibold tracking-tight">
+              {hud.poseCal?.stage === "done" ? "Shapes saved" : hud.poseCal?.title || "Hand shapes"}
+            </h2>
+            {hud.poseCal && hud.poseCal.stage !== "done" && (
+              <p className="mt-1 text-xs text-muted">
+                {Math.min((hud.poseCal.i || 0) + 1, hud.poseCal.total)} / {hud.poseCal.total}
+              </p>
+            )}
+            {hud.poseCal?.stage === "countdown" && (
+              <>
+                <p className="mt-4 font-display text-7xl font-semibold tabular-nums text-accent">
+                  {hud.poseCal.countdown ?? hud.countdown ?? 3}
+                </p>
+                <p className="mt-2 text-sm text-muted">{hud.poseCal.prompt}</p>
+              </>
+            )}
+            {hud.poseCal?.stage === "hold" && (
+              <>
+                <p className="mt-4 text-lg font-semibold text-fg">{hud.poseCal.prompt}</p>
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  <div
+                    className="rounded-2xl border px-3 py-3 text-sm font-bold"
+                    style={{
+                      borderColor: hud.poseCal.haveL ? "var(--color-hp)" : "var(--color-border)",
+                      color: hud.poseCal.haveL ? "var(--color-hp)" : "var(--color-faint)",
+                      background: hud.poseCal.haveL ? "rgba(61,214,140,0.1)" : "transparent",
+                    }}
+                  >
+                    L {hud.poseCal.haveL ? "seen" : "waiting"}
+                  </div>
+                  <div
+                    className="rounded-2xl border px-3 py-3 text-sm font-bold"
+                    style={{
+                      borderColor: hud.poseCal.haveR ? "var(--color-hp)" : "var(--color-border)",
+                      color: hud.poseCal.haveR ? "var(--color-hp)" : "var(--color-faint)",
+                      background: hud.poseCal.haveR ? "rgba(61,214,140,0.1)" : "transparent",
+                    }}
+                  >
+                    R {hud.poseCal.haveR ? "seen" : "waiting"}
+                  </div>
+                </div>
+                <p className="mt-3 text-xs text-muted">Hold still with both hands until it saves</p>
+              </>
+            )}
+            {hud.poseCal?.stage === "done" && (
+              <p className="mt-4 text-sm text-muted">Tutorial ghosts will use your recorded poses.</p>
+            )}
+            {hud.message && hud.poseCal?.stage !== "countdown" && (
+              <p className="mt-3 text-sm font-semibold text-fg">{hud.message}</p>
+            )}
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={cancelPoseCal}
+                className="flex-1 rounded-xl border border-border bg-surface py-2.5 text-xs font-semibold text-fg transition active:scale-[0.98]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={resetPoseCal}
+                className="flex-1 rounded-xl border border-border bg-surface py-2.5 text-xs font-semibold text-muted transition active:scale-[0.98]"
+              >
+                Reset defaults
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -989,6 +1071,31 @@ export function GloveFight() {
                       </div>
                     )}
                   </>
+                )}
+
+                {hud.sandboxTools && (
+                  <div className="mt-4 rounded-2xl border border-accent/35 bg-surface-2/80 px-4 py-3">
+                    <p className="text-sm font-semibold text-fg">Define hand shapes</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                      Record rock, paper, scissors, and half-heart with both hands. Tutorial ghosts
+                      above your hands will match what you save.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={startPoseCal}
+                      className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-accent/50 bg-accent/15 py-2.5 text-sm font-semibold text-fg transition hover:bg-accent/25 active:scale-[0.98]"
+                    >
+                      <Scan className="size-4" />
+                      Record shapes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetPoseCal}
+                      className="mt-2 w-full rounded-xl py-1.5 text-[11px] font-semibold text-muted transition hover:text-fg"
+                    >
+                      Reset to default ghosts
+                    </button>
+                  </div>
                 )}
 
                 <div className="mt-4 rounded-2xl border border-border bg-surface-2/80 px-4 py-3">

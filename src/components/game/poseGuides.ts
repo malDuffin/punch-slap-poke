@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
+import { getCalibratedPose, type HandPoseRec } from "./poseCal";
 
 const LOCAL_URL = { L: "/xr/left.glb", R: "/xr/right.glb" };
 const CDN_URL = {
@@ -264,6 +265,47 @@ function applyGesturePose(root: THREE.Object3D, kind: string) {
   });
 }
 
+/** Bake a recorded wrist-relative pose onto the generic-hand GLB (flat sibling bones). */
+export function applyRecordedPose(root: THREE.Object3D, rec: HandPoseRec) {
+  const bones = collectBones(root);
+  const wrist = bones.wrist;
+  if (!wrist || !rec?.joints) return;
+  root.updateMatrixWorld(true);
+  wrist.updateMatrixWorld(true);
+  const wP = new THREE.Vector3();
+  const wQ = new THREE.Quaternion();
+  wrist.getWorldPosition(wP);
+  wrist.getWorldQuaternion(wQ);
+  const p = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const pq = new THREE.Quaternion();
+  const inv = new THREE.Matrix4();
+  for (const [name, j] of Object.entries(rec.joints)) {
+    if (name === "wrist" || !j?.p) continue;
+    const b = bones[name];
+    if (!b) continue;
+    p.set(j.p[0], j.p[1], j.p[2]).applyQuaternion(wQ).add(wP);
+    if (j.q) q.set(j.q[0], j.q[1], j.q[2], j.q[3]).premultiply(wQ);
+    else q.copy(wQ);
+    const parent = b.parent;
+    if (parent) {
+      parent.updateWorldMatrix(true, false);
+      inv.copy(parent.matrixWorld).invert();
+      b.position.copy(p).applyMatrix4(inv);
+      parent.getWorldQuaternion(pq);
+      b.quaternion.copy(pq.invert()).multiply(q);
+    } else {
+      b.position.copy(p);
+      b.quaternion.copy(q);
+    }
+  }
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    const mesh = o as THREE.SkinnedMesh;
+    if (mesh.isSkinnedMesh && mesh.skeleton) mesh.skeleton.update();
+  });
+}
+
 function ghostify(root: THREE.Object3D) {
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -297,7 +339,9 @@ function fillGuide(g: THREE.Group) {
   if (!proto) return;
   while (g.children.length) g.remove(g.children[0]);
   const cloned = cloneSkinned(proto);
-  applyGesturePose(cloned, kind);
+  const custom = getCalibratedPose(kind, side);
+  if (custom) applyRecordedPose(cloned, custom);
+  else applyGesturePose(cloned, kind);
   ghostify(cloned);
   g.add(cloned);
   g.updateMatrixWorld(true);
