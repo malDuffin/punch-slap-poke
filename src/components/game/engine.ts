@@ -3519,16 +3519,22 @@ export class GloveFightEngine {
 			const pinkyTipD = pinkyTip ? dist(wrist, pinkyTip) : 0;
 			const ds = [indexTipD, middleTipD, ringTipD, pinkyTipD].filter((d) => d > 0);
 			const earlyAvg = ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 99;
+			const curledN = ds.filter((d) => d < palm * 1.52).length;
+			const maxD = ds.length ? Math.max(...ds) : 99;
+			const minD = ds.length ? Math.min(...ds) : 0;
+			// A real fist is a bunched ball. A C / scissors has one or two long outliers.
+			const bunched = maxD - minD < palm * 0.42;
 			if (
-				indexTipD < palm * 1.38
-				&& (!middleTip || middleTipD < palm * 1.45)
-				&& earlyAvg < palm * 1.32
-				&& (!ringTip || ringTipD < palm * 1.5)
+				bunched
+				&& curledN >= 3
+				&& earlyAvg < palm * 1.50
+				&& indexTipD < palm * 1.55
 			) {
 				return { mode: "punch", gesture: "punch", curl: 0 };
 			}
-			// Paper: the four fingers only — ignore thumb completely.
-			const reach = ds.filter((d) => d > palm * 1.28).length;
+			// Paper before heart so an open palm (thumb parked in a C) stays slap.
+			// Reach must be a real extension — 1.28*palm was matching ordinary Quest fists.
+			const reach = ds.filter((d) => d > palm * 1.62).length;
 			if (reach >= 3) {
 				if (reach >= 4 && middleTip && ringTip && pinkyTip) {
 					const gap = dist(middleTip, ringTip);
