@@ -71,7 +71,7 @@ const CURL: Record<string, Record<string, number[]>> = {
   },
   heart: {
     thumb: [0.06, 0.1, 0.06],
-    index: [0.12, 0.32, 0.48, 0.32],
+    index: [0.18, 0.48, 0.72, 0.42],
     middle: [0.55, 0.85, 1.15, 0.85],
     ring: [0.8, 1.1, 1.35, 1.0],
     pinky: [0.9, 1.18, 1.42, 1.05],

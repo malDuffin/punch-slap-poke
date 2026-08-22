@@ -1317,8 +1317,10 @@ export class GloveFightEngine {
 		const meta = POSE_CAL_META[kind];
 		const L = this.captureCalHand("L");
 		const R = this.captureCalHand("R");
-		st.haveL = !!L;
-		st.haveR = !!R;
+		const matchL = this.isTutorialShape("L", kind);
+		const matchR = this.isTutorialShape("R", kind);
+		st.haveL = matchL;
+		st.haveR = matchR;
 
 		if (st.stage === "countdown") {
 			st.t -= dt;
@@ -1345,8 +1347,8 @@ export class GloveFightEngine {
 		}
 
 		if (st.stage === "hold") {
-			if (L) st.samplesL.push(L);
-			if (R) st.samplesR.push(R);
+			if (matchL && L) st.samplesL.push(L);
+			if (matchR && R) st.samplesR.push(R);
 			st.t -= dt;
 			if (st.t > 0) {
 				if (this.time - (st.hudAt || 0) > 0.25) {
@@ -1356,10 +1358,10 @@ export class GloveFightEngine {
 				}
 				return;
 			}
-			if ((st.samplesL.length < 4 || st.samplesR.length < 4) && (st.waited || 0) < 4) {
-				st.t = 1.2;
+			if ((st.samplesL.length < 4 || st.samplesR.length < 4) && (st.waited || 0) < 6) {
+				st.t = 1.4;
 				st.waited = (st.waited || 0) + 1;
-				this.pushMsg("Show both hands", 1.1);
+				this.pushMsg("Hold " + meta.title.toLowerCase() + " with both hands", 1.2);
 				this.paintXrHud(true);
 				this.emitHud();
 				return;
@@ -1372,7 +1374,7 @@ export class GloveFightEngine {
 				this.ensurePoseGuides(kind);
 				this.pushMsg(meta.title + " saved", 0.9);
 			} else {
-				this.pushMsg("Couldn’t see both hands — skipped " + meta.title, 1.2);
+				this.pushMsg("Couldn’t lock both hands — skipped " + meta.title, 1.2);
 			}
 			st.i += 1;
 			st.waited = 0;
@@ -3511,18 +3513,56 @@ export class GloveFightEngine {
 		const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 		const midMet = joint("middle-finger-metacarpal") || middlePip || middleTip;
 		const palm = Math.max(0.04, dist(wrist, midMet || indexTip));
-		// Closed fist first (tips near the palm, ignore thumb) so curling never leaves a lingering C.
+		const bendCos = (tip, pip, mcp) => {
+			if (!tip || !pip || !mcp) return 1;
+			const ax = mcp.x - pip.x, ay = mcp.y - pip.y, az = mcp.z - pip.z;
+			const bx = tip.x - pip.x, by = tip.y - pip.y, bz = tip.z - pip.z;
+			const al = Math.hypot(ax, ay, az), bl = Math.hypot(bx, by, bz);
+			if (al < 1e-5 || bl < 1e-5) return 1;
+			return (ax * bx + ay * by + az * bz) / (al * bl);
+		};
+		const indexTipD = dist(wrist, indexTip);
+		const middleTipD = middleTip ? dist(wrist, middleTip) : 0;
+		const ringTipD = ringTip ? dist(wrist, ringTip) : 0;
+		const pinkyTipD = pinkyTip ? dist(wrist, pinkyTip) : 0;
+		const ds = [indexTipD, middleTipD, ringTipD, pinkyTipD].filter((d) => d > 0);
+		const indexMcpEarly = joint("index-finger-metacarpal") || indexPip;
+
+		// Half-heart: ONLY thumb + index. Ignore the other fingers completely.
+		if (thumbTip && indexPip && indexMcpEarly) {
+			const idxCos = bendCos(indexTip, indexPip, indexMcpEarly);
+			const pipD = dist(wrist, indexPip);
+			const aperture = dist(thumbTip, indexTip);
+			const thumbReach = dist(wrist, thumbTip);
+			const toPip = dist(thumbTip, indexPip);
+			const tx = thumbTip.x - wrist.x, ty = thumbTip.y - wrist.y, tz = thumbTip.z - wrist.z;
+			const ix = indexTip.x - wrist.x, iy = indexTip.y - wrist.y, iz = indexTip.z - wrist.z;
+			const tl = Math.hypot(tx, ty, tz), il = Math.hypot(ix, iy, iz);
+			const cosSpread = (tl > 1e-5 && il > 1e-5) ? (tx * ix + ty * iy + tz * iz) / (tl * il) : 1;
+			const sinSpread = Math.sqrt(Math.max(0, 1 - cosSpread * cosSpread));
+			// Paper-straight is cos < -0.48; a fist is much more positive. Need a real C curl.
+			const indexCurl = idxCos > -0.58 && idxCos < 0.38 && indexTipD > pipD * 0.92 && indexTipD > palm * 0.88;
+			const openC = aperture > palm * 0.52 && aperture < palm * 2.4;
+			const thumbOut = thumbReach > palm * 0.48 && toPip > palm * 0.30;
+			const spreadOk = cosSpread < 0.86 && cosSpread > -0.12 && sinSpread > 0.25;
+			const indexOnTop = indexTip.y >= thumbTip.y - palm * 0.10;
+			const openX = indexTip.x - thumbTip.x, openY = indexTip.y - thumbTip.y, openZ = indexTip.z - thumbTip.z;
+			const openLen = Math.hypot(openX, openY, openZ) || 1e-5;
+			const armX = indexMcpEarly.x - wrist.x, armY = indexMcpEarly.y - wrist.y, armZ = indexMcpEarly.z - wrist.z;
+			const armLen = Math.hypot(armX, armY, armZ) || 1e-5;
+			const along = Math.abs(openX * armX + openY * armY + openZ * armZ) / (openLen * armLen);
+			const openingAcross = along < 0.78;
+			if (indexCurl && openC && thumbOut && spreadOk && indexOnTop && openingAcross) {
+				return { mode: null, gesture: "heart", curl: 2 };
+			}
+		}
+
+		// Closed fist (tips near the palm, ignore thumb) so curling never leaves a lingering C.
 		{
-			const indexTipD = dist(wrist, indexTip);
-			const middleTipD = middleTip ? dist(wrist, middleTip) : 0;
-			const ringTipD = ringTip ? dist(wrist, ringTip) : 0;
-			const pinkyTipD = pinkyTip ? dist(wrist, pinkyTip) : 0;
-			const ds = [indexTipD, middleTipD, ringTipD, pinkyTipD].filter((d) => d > 0);
 			const earlyAvg = ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 99;
 			const curledN = ds.filter((d) => d < palm * 1.52).length;
 			const maxD = ds.length ? Math.max(...ds) : 99;
 			const minD = ds.length ? Math.min(...ds) : 0;
-			// A real fist is a bunched ball. A C / scissors has one or two long outliers.
 			const bunched = maxD - minD < palm * 0.42;
 			if (
 				bunched
@@ -3532,8 +3572,22 @@ export class GloveFightEngine {
 			) {
 				return { mode: "punch", gesture: "punch", curl: 0 };
 			}
-			// Paper before heart so an open palm (thumb parked in a C) stays slap.
-			// Reach must be a real extension — 1.28*palm was matching ordinary Quest fists.
+		}
+
+		// Scissors: ignore thumb. First two fingers out, last two in.
+		{
+			const indexOut = indexTipD > palm * 1.28 && (!indexPip || indexTipD > dist(wrist, indexPip) * 1.02);
+			const middleOut = !!(middleTip && middleTipD > palm * 1.28 && (!middlePip || middleTipD > dist(wrist, middlePip) * 1.02));
+			const ringIn = !ringTip || ringTipD < palm * 1.38;
+			const pinkyIn = !pinkyTip || pinkyTipD < palm * 1.38;
+			const bladesLonger = (!ringTip || indexTipD > ringTipD * 1.10) && (!pinkyTip || !middleTip || middleTipD > pinkyTipD * 1.08);
+			if (indexOut && middleOut && ringIn && pinkyIn && bladesLonger) {
+				return { mode: "poke", gesture: "poke", curl: 2 };
+			}
+		}
+
+		// Paper: the four fingers only — ignore thumb completely.
+		{
 			const reach = ds.filter((d) => d > palm * 1.62).length;
 			if (reach >= 3) {
 				if (reach >= 4 && middleTip && ringTip && pinkyTip) {
@@ -3546,28 +3600,6 @@ export class GloveFightEngine {
 				return { mode: "slap", gesture: "slap", curl: reach };
 			}
 		}
-		// Half-heart: thumb + index C. Needs a real reach so a partial fist is not stolen.
-		if (thumbTip) {
-			const aperture = dist(thumbTip, indexTip);
-			const indexReach = dist(wrist, indexTip);
-			const thumbReach = dist(wrist, thumbTip);
-			const toPip = indexPip ? dist(thumbTip, indexPip) : 99;
-			const tx = thumbTip.x - wrist.x, ty = thumbTip.y - wrist.y, tz = thumbTip.z - wrist.z;
-			const ix = indexTip.x - wrist.x, iy = indexTip.y - wrist.y, iz = indexTip.z - wrist.z;
-			const tl = Math.hypot(tx, ty, tz), il = Math.hypot(ix, iy, iz);
-			const cos = (tl > 1e-5 && il > 1e-5) ? (tx * ix + ty * iy + tz * iz) / (tl * il) : 1;
-			const openC = aperture > palm * 0.78 && aperture < palm * 3.8;
-			if (
-				openC
-				&& indexReach > palm * 1.48
-				&& thumbReach > palm * 0.45
-				&& toPip > palm * 0.28
-				&& cos < 0.88
-				&& cos > -0.4
-			) {
-				return { mode: null, gesture: "heart", curl: 2 };
-			}
-		}
 		if (!middleTip) return null;
 		const ringPip = joint("ring-finger-phalanx-proximal");
 		const pinkyPip = joint("pinky-finger-phalanx-proximal");
@@ -3575,14 +3607,6 @@ export class GloveFightEngine {
 		const pinkyMcp = joint("pinky-finger-metacarpal") || pinkyPip;
 		const indexMcpJ = joint("index-finger-metacarpal") || indexPip;
 		const middleMcp = joint("middle-finger-metacarpal") || middlePip;
-		const bendCos = (tip, pip, mcp) => {
-			if (!tip || !pip || !mcp) return 1;
-			const ax = mcp.x - pip.x, ay = mcp.y - pip.y, az = mcp.z - pip.z;
-			const bx = tip.x - pip.x, by = tip.y - pip.y, bz = tip.z - pip.z;
-			const al = Math.hypot(ax, ay, az), bl = Math.hypot(bx, by, bz);
-			if (al < 1e-5 || bl < 1e-5) return 1;
-			return (ax * bx + ay * by + az * bz) / (al * bl);
-		};
 		const fingerStraight = (tip, pip, mcp) => {
 			if (!tip || !pip) return false;
 			const mcpP = mcp || wrist;
@@ -3647,10 +3671,6 @@ export class GloveFightEngine {
 		const indexTucked = fingerTucked(indexTip, indexPip, indexMcpJ);
 		const middleTucked = fingerTucked(middleTip, middlePip, middleMcp);
 		const tuckedCount = [indexTucked, middleTucked, ringTucked, pinkyTucked].filter(Boolean).length;
-		const indexTipD = dist(wrist, indexTip);
-		const middleTipD = dist(wrist, middleTip);
-		const ringTipD = ringTip ? dist(wrist, ringTip) : 0;
-		const pinkyTipD = pinkyTip ? dist(wrist, pinkyTip) : 0;
 		const avgTip = [indexTipD, middleTipD, ringTipD, pinkyTipD].filter((d) => d > 0).reduce((a, b, _, arr) => a + b / arr.length, 0) || 99;
 		const thumbIp = joint("thumb-phalanx-distal") || joint("thumb-phalanx-proximal");
 		const thumbMcp = joint("thumb-metacarpal") || joint("thumb-phalanx-proximal");
@@ -3683,13 +3703,11 @@ export class GloveFightEngine {
 			return { mode: "punch", gesture: "punch", curl: n };
 		}
 
-		// Scissors: index + middle OUT (together or a wide V). Ring + pinky not paper-straight.
+		// Scissors: ignore thumb. Index + middle OUT, ring + pinky IN.
 		{
 			const indexBlade = fingerBlade(indexTip, indexPip, indexMcpJ);
 			const middleBlade = fingerBlade(middleTip, middlePip, middleMcp);
-			const ringPaper = fingerOpen(ringTip, ringPip, ringMcp, ringDip);
-			const pinkyPaper = fingerOpen(pinkyTip, pinkyPip, pinkyMcp, pinkyDip);
-			if (indexBlade && middleBlade && !ringPaper && !pinkyPaper) {
+			if (indexBlade && middleBlade && ringTucked && pinkyTucked) {
 				const dx = indexTip.x - wrist.x;
 				const dy = indexTip.y - wrist.y;
 				const dz = indexTip.z - wrist.z;
@@ -3714,11 +3732,12 @@ export class GloveFightEngine {
 			return { mode: "slap", gesture: "slap", curl: n };
 		}
 		if (openCount >= 3) return { mode: "slap", gesture: "slap", curl: n };
+		const scissorsLike = indexUp && middleUp && ringTucked && pinkyTucked;
 		if (middleUp && !indexUp && !ringUp && !pinkyUp) {
 			return { mode: null, gesture: "birdie", curl: n };
 		}
 		// True fist fallback — 3+ curled fingers, even if one digit reads slightly "up".
-		if (tuckedCount >= 3 && !indexStraight && !middleStraight) {
+		if (tuckedCount >= 3 && !indexStraight && !middleStraight && !scissorsLike) {
 			return { mode: "punch", gesture: "punch", curl: n };
 		}
 		if (thumbTip && !indexUp && !middleUp) {
@@ -3731,9 +3750,9 @@ export class GloveFightEngine {
 		if (n === 0 && !indexUp) {
 			return { mode: "punch", gesture: "punch", curl: n };
 		}
-		if (n <= 2 && !indexStraight) return { mode: "punch", gesture: "punch", curl: n };
+		if (n <= 2 && !indexStraight && !scissorsLike) return { mode: "punch", gesture: "punch", curl: n };
 		// Half-curl is a fist, not paper — never leave mode sticky on slap.
-		if (openCount < 3) return { mode: "punch", gesture: "punch", curl: n };
+		if (openCount < 3 && !scissorsLike) return { mode: "punch", gesture: "punch", curl: n };
 		return null;
 	}
 	/** XR finger snap: thumb under finger (closed), then thumb up + finger down. */

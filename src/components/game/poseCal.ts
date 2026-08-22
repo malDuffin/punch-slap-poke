@@ -7,8 +7,8 @@ export type PoseCalKind = (typeof POSE_CAL_ORDER)[number];
 export const POSE_CAL_META: Record<PoseCalKind, { title: string; prompt: string }> = {
   punch: { title: "Rock", prompt: "Make a fist with both hands" },
   slap: { title: "Paper", prompt: "Open both hands — four fingers straight" },
-  poke: { title: "Scissors", prompt: "Index and middle out on both hands" },
-  heart: { title: "Half-heart", prompt: "C-shape with thumb and index on both hands" },
+  poke: { title: "Scissors", prompt: "Index and middle out, ring and pinky in" },
+  heart: { title: "Half-heart", prompt: "C with thumb and a curled index — other fingers ignored" },
 };
 
 export const XR_HAND_JOINTS = [

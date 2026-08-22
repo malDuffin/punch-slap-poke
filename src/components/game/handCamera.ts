@@ -226,6 +226,17 @@ function thumbExtended(lm: NormalizedLandmark[]): boolean {
   return true;
 }
 
+function fingerBendCos(lm: NormalizedLandmark[], tip: number, pip: number, mcp: number): number {
+  const t = lm[tip]!;
+  const p = lm[pip]!;
+  const m = lm[mcp]!;
+  const ax = m.x - p.x, ay = m.y - p.y, az = (m.z ?? 0) - (p.z ?? 0);
+  const bx = t.x - p.x, by = t.y - p.y, bz = (t.z ?? 0) - (p.z ?? 0);
+  const al = Math.hypot(ax, ay, az), bl = Math.hypot(bx, by, bz);
+  if (al < 1e-5 || bl < 1e-5) return 1;
+  return (ax * bx + ay * by + az * bz) / (al * bl);
+}
+
 function classifyRps(lm: NormalizedLandmark[]): {
   gesture: CamGesture;
   mode: HandMode | null;
@@ -243,20 +254,70 @@ function classifyRps(lm: NormalizedLandmark[]): {
   const ringOpen = fingerOpen(lm, 16, 14, 13);
   const pinkyOpen = fingerOpen(lm, 20, 18, 17);
   const openCount = [indexOpen, middleOpen, ringOpen, pinkyOpen].filter(Boolean).length;
+  const wristLm = lm[0]!;
+  const thumbTip = lm[4]!;
+  const indexTip = lm[8]!;
+  const indexPipLm = lm[6]!;
+  const indexMcpLm = lm[5]!;
+  const palmW = dist(lm[5]!, lm[17]!) || 0.08;
+
+  // Half-heart: ONLY thumb + index. Ignore the other fingers.
+  {
+    const idxCos = fingerBendCos(lm, 8, 6, 5);
+    const pipD = dist(wristLm, indexPipLm);
+    const indexReach = dist(indexTip, wristLm);
+    const aperture = dist(thumbTip, indexTip);
+    const thumbReach = dist(thumbTip, wristLm);
+    const toPip = dist(thumbTip, indexPipLm);
+    const tx = thumbTip.x - wristLm.x, ty = thumbTip.y - wristLm.y, tz = (thumbTip.z ?? 0) - (wristLm.z ?? 0);
+    const ix = indexTip.x - wristLm.x, iy = indexTip.y - wristLm.y, iz = (indexTip.z ?? 0) - (wristLm.z ?? 0);
+    const tl = Math.hypot(tx, ty, tz), il = Math.hypot(ix, iy, iz);
+    const cosSpread = (tl > 1e-5 && il > 1e-5) ? (tx * ix + ty * iy + tz * iz) / (tl * il) : 1;
+    const sinSpread = Math.sqrt(Math.max(0, 1 - cosSpread * cosSpread));
+    const indexCurl = idxCos > -0.58 && idxCos < 0.42 && indexReach > pipD * 0.92 && indexReach > palmW * 0.55;
+    const openC = aperture > palmW * 0.42 && aperture < palmW * 2.6;
+    const thumbOutC = thumbReach > palmW * 0.32 && toPip > palmW * 0.22;
+    const spreadOk = cosSpread < 0.88 && cosSpread > -0.15 && sinSpread > 0.22;
+    // Image y grows downward — index should sit above the thumb for a standing C.
+    const indexOnTop = indexTip.y <= thumbTip.y + 0.03;
+    const openX = indexTip.x - thumbTip.x, openY = indexTip.y - thumbTip.y;
+    const openLen = Math.hypot(openX, openY) || 1e-5;
+    const armX = indexMcpLm.x - wristLm.x, armY = indexMcpLm.y - wristLm.y;
+    const armLen = Math.hypot(armX, armY) || 1e-5;
+    const along = Math.abs(openX * armX + openY * armY) / (openLen * armLen);
+    const openingAcross = along < 0.82;
+    if (indexCurl && openC && thumbOutC && spreadOk && indexOnTop && openingAcross) {
+      return { gesture: "heart", mode: null, confidence: 0.92, label: "half_heart" };
+    }
+  }
+
+  // Scissors: ignore thumb. Index + middle OUT, ring + pinky IN.
+  {
+    const indexOut = index || fingerBlade(lm, 8, 6, 5);
+    const middleOut = middle || fingerBlade(lm, 12, 10, 9);
+    const ringIn = !ring && !ringOpen;
+    const pinkyIn = !pinky && !pinkyOpen;
+    if (indexOut && middleOut && ringIn && pinkyIn) {
+      const up = wristLm.y - indexTip.y;
+      const side = Math.abs(indexTip.x - wristLm.x);
+      if (up > 0.07 && up > side * 1.25) {
+        return { gesture: "peace", mode: "poke", confidence: 0.9, label: "peace" };
+      }
+      return { gesture: "poke", mode: "poke", confidence: 0.94, label: "scissors" };
+    }
+  }
 
   // Paper: four fingers only. Ignore thumb completely so a side-stuck thumb
-  // (or a C-shaped thumb+index) cannot steal slap.
+  // cannot steal slap.
   if (openCount >= 3) {
     if (openCount >= 4) {
       const midTip = lm[12]!;
       const ringTip = lm[16]!;
-      const indexTip = lm[8]!;
       const pinkyTip = lm[20]!;
       const gap = dist(midTip, ringTip);
       const idxMid = dist(indexTip, midTip);
       const ringPinky = dist(ringTip, pinkyTip);
-      const palm = dist(lm[5]!, lm[17]!) || 0.08;
-      const vulcan = gap > palm * 0.9 && gap > idxMid * 1.7 && gap > ringPinky * 1.7;
+      const vulcan = gap > palmW * 0.9 && gap > idxMid * 1.7 && gap > ringPinky * 1.7;
       if (vulcan) {
         return { gesture: "spock", mode: null, confidence: 0.86, label: "spock" };
       }
@@ -278,34 +339,6 @@ function classifyRps(lm: NormalizedLandmark[]): {
       return { gesture: "thumbsDown", mode: null, confidence: 0.9, label: "thumbs_down" };
     }
     return { gesture: "punch", mode: "punch", confidence: 0.88, label: "rock" };
-  }
-
-  // Half-heart: thumb + index C. Paper already returned if three+ fingers are open.
-  {
-    const tip = lm[4]!;
-    const indexTip = lm[8]!;
-    const indexPip = lm[6]!;
-    const wristLm = lm[0]!;
-    const palm = dist(lm[5]!, lm[17]!) || 0.08;
-    const aperture = dist(tip, indexTip);
-    const indexReach = dist(indexTip, wristLm);
-    const thumbReach = dist(tip, wristLm);
-    const toPip = dist(tip, indexPip);
-    const tx = tip.x - wristLm.x, ty = tip.y - wristLm.y, tz = (tip.z ?? 0) - (wristLm.z ?? 0);
-    const ix = indexTip.x - wristLm.x, iy = indexTip.y - wristLm.y, iz = (indexTip.z ?? 0) - (wristLm.z ?? 0);
-    const tl = Math.hypot(tx, ty, tz), il = Math.hypot(ix, iy, iz);
-    const cos = (tl > 1e-5 && il > 1e-5) ? (tx * ix + ty * iy + tz * iz) / (tl * il) : 1;
-    const openC = aperture > palm * 0.5 && aperture < palm * 3.8;
-    if (
-      openC
-      && indexReach > palm * 0.48
-      && thumbReach > palm * 0.32
-      && toPip > palm * 0.2
-      && cos < 0.9
-      && cos > -0.4
-    ) {
-      return { gesture: "heart", mode: null, confidence: 0.92, label: "half_heart" };
-    }
   }
 
   // Punch first: thumb + fingers bunched together is never a heart, any orientation.
@@ -330,15 +363,11 @@ function classifyRps(lm: NormalizedLandmark[]): {
     }
   }
 
-  // Scissors: two blades OUT (together or a wide V). Ring/pinky not paper-straight.
+  // Scissors: ignore thumb. Index + middle OUT, ring + pinky IN.
   {
     const indexS = fingerBlade(lm, 8, 6, 5);
     const middleS = fingerBlade(lm, 12, 10, 9);
-    const ringPaper = fingerOpen(lm, 16, 14, 13);
-    const pinkyPaper = fingerOpen(lm, 20, 18, 17);
-    if (indexS && middleS && !ringPaper && !pinkyPaper) {
-      const indexTip = lm[8]!;
-      const wristLm = lm[0]!;
+    if (indexS && middleS && !ring && !pinky && !ringOpen && !pinkyOpen) {
       const up = wristLm.y - indexTip.y;
       const side = Math.abs(indexTip.x - wristLm.x);
       if (up > 0.07 && up > side * 1.25) {
@@ -368,6 +397,7 @@ function classifyRps(lm: NormalizedLandmark[]): {
       return { gesture: "poke", mode: "poke", confidence: 0.92, label: "scissors" };
     }
   }
+  const scissorsLike = (index || fingerBlade(lm, 8, 6, 5)) && (middle || fingerBlade(lm, 12, 10, 9)) && !ring && !pinky;
   // Birdie: middle finger only
   if (middle && !index && !ring && !pinky) {
     return { gesture: "birdie", mode: null, confidence: 0.9, label: "birdie" };
@@ -384,7 +414,7 @@ function classifyRps(lm: NormalizedLandmark[]): {
     return { gesture: "punch", mode: "punch", confidence: 0.9, label: "rock" };
   }
   // Half-curl is a fist, not paper — keep mode from sticking on slap.
-  if (openCount < 3) {
+  if (openCount < 3 && !scissorsLike) {
     return { gesture: "punch", mode: "punch", confidence: 0.72, label: "rock" };
   }
   return { gesture: "none", mode: null, confidence: 0.2, label: "unknown" };
