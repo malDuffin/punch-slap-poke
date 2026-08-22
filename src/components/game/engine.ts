@@ -2952,7 +2952,7 @@ export class GloveFightEngine {
 	}
 	/** Fit custom props onto a real Quest hand. Gloves were built as FPS viewmodels. */
 	xrPropFit(key) {
-		if (key === "punch") return 0.38;
+		if (key === "punch") return 0.22;
 		if (key === "slap") return 0.34;
 		if (key === "poke") return 0.38;
 		if (key === "heart") return 0.44;
@@ -3308,6 +3308,18 @@ export class GloveFightEngine {
 			) {
 				return { mode: "punch", gesture: "punch", curl: 0 };
 			}
+			// Paper: the four fingers only — ignore thumb completely.
+			const reach = ds.filter((d) => d > palm * 1.28).length;
+			if (reach >= 3) {
+				if (reach >= 4 && middleTip && ringTip && pinkyTip) {
+					const gap = dist(middleTip, ringTip);
+					const idxMid = dist(indexTip, middleTip);
+					const ringPinky = dist(ringTip, pinkyTip);
+					const vulcan = gap > palm * 0.9 && gap > idxMid * 1.7 && gap > ringPinky * 1.7;
+					if (vulcan) return { mode: null, gesture: "spock", curl: reach };
+				}
+				return { mode: "slap", gesture: "slap", curl: reach };
+			}
 		}
 		// Half-heart: thumb + index C. Needs a real reach so a partial fist is not stolen.
 		if (thumbTip) {
@@ -3466,7 +3478,7 @@ export class GloveFightEngine {
 			}
 		}
 
-		// Paper: 3–4 straight fingers, together OR modestly spread.
+		// Paper: 3–4 straight fingers, together OR modestly spread. Thumb is ignored.
 		// Spock only when middle↔ring is a real Vulcan split, not a relaxed open palm.
 		if (openCount >= 4) {
 			const gap = dist(middleTip, ringTip);
@@ -7215,11 +7227,15 @@ export class GloveFightEngine {
 		const isWristSlap = slapStyle === "wrist";
 		const isSweepSlap = isSlap && !isWristSlap;
 		const mesh = makeModeHand(this.palette, mode, hand, powered);
+		const propKey = isSlap ? "slap" : isPoke ? "poke" : "punch";
+		const fit = this.xrActive ? this.xrPropWorldScale(propKey) : 1;
 		const baseScale = this.xrActive
-			? (isWristSlap ? 0.95 : isSlap ? 1.12 : isPoke ? 1.02 : 1.05)
+			? 1
 			: (isSlap ? 1.12 : isPoke ? 1.05 : 1.08);
 		const preSp = typeof opts.strikePower === "number" ? opts.strikePower : 0.85;
-		mesh.scale.multiplyScalar(baseScale * (0.85 + preSp * 0.25));
+		// XR: match the hand prop exactly — do not inflate on launch.
+		const powerMul = this.xrActive ? 1 : (0.85 + preSp * 0.25);
+		mesh.scale.multiplyScalar(fit * baseScale * powerMul);
 		const aim = this.getFireAim(hand);
 		const origin = aim.origin;
 		const forward = aim.forward.clone();

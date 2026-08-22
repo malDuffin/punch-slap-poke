@@ -244,6 +244,26 @@ function classifyRps(lm: NormalizedLandmark[]): {
   const pinkyOpen = fingerOpen(lm, 20, 18, 17);
   const openCount = [indexOpen, middleOpen, ringOpen, pinkyOpen].filter(Boolean).length;
 
+  // Paper: four fingers only. Ignore thumb completely so a side-stuck thumb
+  // (or a C-shaped thumb+index) cannot steal slap.
+  if (openCount >= 3) {
+    if (openCount >= 4) {
+      const midTip = lm[12]!;
+      const ringTip = lm[16]!;
+      const indexTip = lm[8]!;
+      const pinkyTip = lm[20]!;
+      const gap = dist(midTip, ringTip);
+      const idxMid = dist(indexTip, midTip);
+      const ringPinky = dist(ringTip, pinkyTip);
+      const palm = dist(lm[5]!, lm[17]!) || 0.08;
+      const vulcan = gap > palm * 0.9 && gap > idxMid * 1.7 && gap > ringPinky * 1.7;
+      if (vulcan) {
+        return { gesture: "spock", mode: null, confidence: 0.86, label: "spock" };
+      }
+    }
+    return { gesture: "slap", mode: "slap", confidence: 0.9, label: "paper" };
+  }
+
   // Thumbs up/down only when the thumb is clearly sticking OUT of a closed fist.
   // A tucked / wrapping thumb is just rock / punch.
   if (thumb && extCount === 0) {
@@ -260,7 +280,7 @@ function classifyRps(lm: NormalizedLandmark[]): {
     return { gesture: "punch", mode: "punch", confidence: 0.88, label: "rock" };
   }
 
-  // Half-heart FIRST: ONLY thumb + index. Ignore middle / ring / pinky completely.
+  // Half-heart: thumb + index C. Paper already returned if three+ fingers are open.
   {
     const tip = lm[4]!;
     const indexTip = lm[8]!;
@@ -333,26 +353,6 @@ function classifyRps(lm: NormalizedLandmark[]): {
     return { gesture: "punch", mode: "punch", confidence: 0.9, label: "rock" };
   }
 
-  // Spock only for a real Vulcan split. Modest spread is still paper.
-  if (openCount >= 4) {
-    const midTip = lm[12]!;
-    const ringTip = lm[16]!;
-    const indexTip = lm[8]!;
-    const pinkyTip = lm[20]!;
-    const gap = dist(midTip, ringTip);
-    const idxMid = dist(indexTip, midTip);
-    const ringPinky = dist(ringTip, pinkyTip);
-    const palm = dist(lm[5]!, lm[17]!) || 0.08;
-    const vulcan = gap > palm * 0.9 && gap > idxMid * 1.7 && gap > ringPinky * 1.7;
-    if (vulcan) {
-      return { gesture: "spock", mode: null, confidence: 0.86, label: "spock" };
-    }
-    return { gesture: "slap", mode: "slap", confidence: 0.9, label: "paper" };
-  }
-  if (openCount >= 3) {
-    return { gesture: "slap", mode: "slap", confidence: 0.9, label: "paper" };
-  }
-
   // Scissors already handled with a blade test above.
   if (index && middle && !ring && !pinky) {
     const indexS = fingerBlade(lm, 8, 6, 5);
@@ -382,10 +382,6 @@ function classifyRps(lm: NormalizedLandmark[]): {
   // Fist with tucked thumb
   if (extCount === 0 && !thumb) {
     return { gesture: "punch", mode: "punch", confidence: 0.9, label: "rock" };
-  }
-  // Paper: open hand — 3–4 fingers actually straight (together or spread is fine)
-  if (openCount >= 3) {
-    return { gesture: "slap", mode: "slap", confidence: 0.9, label: "paper" };
   }
   // Half-curl is a fist, not paper — keep mode from sticking on slap.
   if (openCount < 3) {
