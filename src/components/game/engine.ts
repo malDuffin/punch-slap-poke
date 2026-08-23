@@ -130,7 +130,7 @@ const TUTORIAL_SCRIPT = {
 	heart: {
 		lock: "heart", need: 1,
 		title: "HEART SHIELD",
-		body: "C-shape with thumb and index on each hand. Bring the two halves together until they join.",
+		body: "C with thumb below a curled index. Other fingers don't matter. Bring the two halves together until they join.",
 		hint: "Join the two C's",
 	},
 	enter: {
@@ -1391,6 +1391,14 @@ export class GloveFightEngine {
 		const bank = classifyFromBank(feat);
 		const rulesKind = kindFromCls(cls);
 		const rulesConf = typeof cls?.conf === "number" ? cls.conf : (cls ? 0.7 : 0);
+		// Heart wins over punch / paper / scissors from either source.
+		if (rulesKind === "heart") {
+			const title = shapeTitle("heart");
+			return { ...cls, conf: bank && bank.kind === "heart" ? Math.max(rulesConf, bank.conf) : rulesConf, label: title };
+		}
+		if (bank && bank.kind === "heart" && bank.conf >= 0.5) {
+			return clsFromShape("heart", bank.conf);
+		}
 		if (bank && bank.conf >= 0.62) {
 			if (!rulesKind || bank.kind === rulesKind || bank.conf >= 0.76) {
 				const out = clsFromShape(bank.kind, bank.conf);
@@ -3992,37 +4000,7 @@ export class GloveFightEngine {
 		const stickyKey = side === "L" ? "heartStickyUntilL" : "heartStickyUntilR";
 		const g = cls?.gesture;
 
-		if (g === "punch" || cls?.mode === "punch") {
-			// Fist always wins over a half-heart on this hand.
-			this[heartFramesKey] = 0;
-			this[kindKey] = null;
-			this[holdKey] = 0;
-			this[stickyKey] = 0;
-			const curG = side === "L" ? this.handGestureL : this.handGestureR;
-			if (curG) this.setHandGesture(side, null);
-			this.heartPoseActive = false;
-			if (this.handGestureL !== "heart" || this.handGestureR !== "heart") this.hideHeartConnector();
-			this.holdXRHandMode(side, "punch");
-			return;
-		}
-		if (g === "peace") {
-			this[heartFramesKey] = 0;
-			this[stickyKey] = 0;
-			if (this[kindKey] !== "peace") this.pushMsg("✌️ Peace", 0.7);
-			this[kindKey] = "peace";
-			this[holdKey] = 14;
-			this.setHandGesture(side, "peace");
-			return;
-		}
-		if (g === "birdie") {
-			this[heartFramesKey] = 0;
-			this[stickyKey] = 0;
-			if (this[kindKey] !== "birdie") this.pushMsg("🐦 Birdie", 0.7);
-			this[kindKey] = "birdie";
-			this[holdKey] = 14;
-			this.setHandGesture(side, "birdie");
-			return;
-		}
+		// Heart has priority over punch / paper / scissors.
 		if (g === "heart") {
 			if (this.time < (this.heartHalfHideUntil || 0)) {
 				this[heartFramesKey] = 0;
@@ -4052,7 +4030,38 @@ export class GloveFightEngine {
 			this.setHandGesture(side, "heart");
 			return;
 		}
-		// Leftover C never outranks a fist / slap / poke / other shape.
+
+		if (g === "punch" || cls?.mode === "punch") {
+			this[heartFramesKey] = 0;
+			this[kindKey] = null;
+			this[holdKey] = 0;
+			this[stickyKey] = 0;
+			const curG = side === "L" ? this.handGestureL : this.handGestureR;
+			if (curG) this.setHandGesture(side, null);
+			this.heartPoseActive = false;
+			if (this.handGestureL !== "heart" || this.handGestureR !== "heart") this.hideHeartConnector();
+			this.holdXRHandMode(side, "punch");
+			return;
+		}
+		if (g === "peace") {
+			this[heartFramesKey] = 0;
+			this[stickyKey] = 0;
+			if (this[kindKey] !== "peace") this.pushMsg("✌️ Peace", 0.7);
+			this[kindKey] = "peace";
+			this[holdKey] = 14;
+			this.setHandGesture(side, "peace");
+			return;
+		}
+		if (g === "birdie") {
+			this[heartFramesKey] = 0;
+			this[stickyKey] = 0;
+			if (this[kindKey] !== "birdie") this.pushMsg("🐦 Birdie", 0.7);
+			this[kindKey] = "birdie";
+			this[holdKey] = 14;
+			this.setHandGesture(side, "birdie");
+			return;
+		}
+		// Leftover C fades unless the live pose is still a C (handled above).
 		if (this[kindKey] === "heart" || (this[heartFramesKey] || 0) > 0 || this.time < (this[stickyKey] || 0)) {
 			const otherShape = !!(g && g !== "heart") || !!(cls?.mode);
 			if (otherShape) {
@@ -4162,31 +4171,22 @@ export class GloveFightEngine {
 		const ds = [indexTipD, middleTipD, ringTipD, pinkyTipD].filter((d) => d > 0);
 		const indexMcpEarly = joint("index-finger-metacarpal") || indexPip;
 
-		// Half-heart: ONLY thumb + index. Ignore the other fingers completely.
+		// Half-heart / C: ONLY thumb + index. Ignore middle, ring, pinky.
+		// Thumb below the index, index curved, thumb horizontal or pointing down.
 		if (thumbTip && indexPip && indexMcpEarly) {
 			const idxCos = bendCos(indexTip, indexPip, indexMcpEarly);
-			const pipD = dist(wrist, indexPip);
 			const aperture = dist(thumbTip, indexTip);
-			const thumbReach = dist(wrist, thumbTip);
 			const toPip = dist(thumbTip, indexPip);
-			const tx = thumbTip.x - wrist.x, ty = thumbTip.y - wrist.y, tz = thumbTip.z - wrist.z;
-			const ix = indexTip.x - wrist.x, iy = indexTip.y - wrist.y, iz = indexTip.z - wrist.z;
-			const tl = Math.hypot(tx, ty, tz), il = Math.hypot(ix, iy, iz);
-			const cosSpread = (tl > 1e-5 && il > 1e-5) ? (tx * ix + ty * iy + tz * iz) / (tl * il) : 1;
-			const sinSpread = Math.sqrt(Math.max(0, 1 - cosSpread * cosSpread));
-			// Paper-straight is cos < -0.48; a fist is much more positive. Need a real C curl.
-			const indexCurl = idxCos > -0.58 && idxCos < 0.38 && indexTipD > pipD * 0.92 && indexTipD > palm * 0.88;
-			const openC = aperture > palm * 0.52 && aperture < palm * 2.4;
-			const thumbOut = thumbReach > palm * 0.48 && toPip > palm * 0.30;
-			const spreadOk = cosSpread < 0.86 && cosSpread > -0.12 && sinSpread > 0.25;
-			const indexOnTop = indexTip.y >= thumbTip.y - palm * 0.10;
-			const openX = indexTip.x - thumbTip.x, openY = indexTip.y - thumbTip.y, openZ = indexTip.z - thumbTip.z;
-			const openLen = Math.hypot(openX, openY, openZ) || 1e-5;
-			const armX = indexMcpEarly.x - wrist.x, armY = indexMcpEarly.y - wrist.y, armZ = indexMcpEarly.z - wrist.z;
-			const armLen = Math.hypot(armX, armY, armZ) || 1e-5;
-			const along = Math.abs(openX * armX + openY * armY + openZ * armZ) / (openLen * armLen);
-			const openingAcross = along < 0.78;
-			if (indexCurl && openC && thumbOut && spreadOk && indexOnTop && openingAcross) {
+			const thumbBase = joint("thumb-metacarpal") || joint("thumb-phalanx-proximal") || wrist;
+			const tlen = dist(thumbTip, thumbBase) || 1e-5;
+			const thumbPitch = (thumbTip.y - thumbBase.y) / tlen;
+			const indexCurved = idxCos > -0.78 && idxCos < 0.78;
+			const thumbBelow = thumbTip.y < indexTip.y + palm * 0.14
+				&& thumbTip.y <= indexPip.y + palm * 0.16;
+			const thumbHorizOrDown = thumbPitch < 0.38;
+			const openC = aperture > palm * 0.32 && aperture < palm * 2.8;
+			const thumbJaw = toPip > palm * 0.18;
+			if (indexCurved && thumbBelow && thumbHorizOrDown && openC && thumbJaw) {
 				return { mode: null, gesture: "heart", curl: 2 };
 			}
 		}
@@ -6851,6 +6851,7 @@ export class GloveFightEngine {
 		if (e.kind === "gumballMachine") p.y += 1.05;
 		else if (e.kind === "tree") p.y += e.stripped ? 0.55 : 1.55;
 		else if (e.kind === "funBox") { /* center */ }
+		else if (e.kind === "enemy") p.y += 1.35;
 		else if (e.kind !== "heavyBag") p.y += 0.65;
 		return p;
 	}
@@ -6858,6 +6859,15 @@ export class GloveFightEngine {
 	projectileHitsToy(e, pos, prev, projR) {
 		if (!e?.mesh) return false;
 		const p = this.copyToyHitPos(e, this._toyHit);
+		if (e.kind === "enemy") {
+			e.mesh.getWorldPosition(this.tmp);
+			const r = (e.radius || 0.6) + projR;
+			const y0 = this.tmp.y + 0.08;
+			const y1 = this.tmp.y + 3.35;
+			const xz = (pt) => Math.hypot(pt.x - this.tmp.x, pt.z - this.tmp.z);
+			const yOk = (pt) => pt.y >= y0 && pt.y <= y1;
+			return (yOk(pos) && xz(pos) < r) || (yOk(prev) && xz(prev) < r);
+		}
 		if (e.kind === "tree") {
 			e.mesh.getWorldPosition(this.tmp);
 			const r = (e.stripped ? 0.62 : 1.25) * (e.mesh.scale?.x || 1) + projR;
@@ -7855,7 +7865,7 @@ export class GloveFightEngine {
 		const loop = Math.max(1, Math.ceil(this.wave / LOOP_LEN));
 		const hp = type === "brawler" ? 42 + this.wave * 8 + (loop - 1) * 10 : type === "rusher" ? 24 + this.wave * 5 + (loop - 1) * 6 : 32 + this.wave * 6 + (loop - 1) * 8;
 		const bar = makeHpBar();
-		bar.position.y = 2.08;
+		bar.position.y = 3.64;
 		mesh.add(bar);
 		this.entities.push({
 			id: this.idSeq++,

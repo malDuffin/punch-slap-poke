@@ -620,11 +620,11 @@ export function makeEnemy(
 }
 
 /**
- * Punch-bag enemy is the size reference (~1.9 m, face at punching height).
+ * Punch-bag enemy is the size reference (~3.3 m after the 75% height bump).
  * Other variants were shorter squat props — scale the art (not the root)
  * so spawn-pop / squash on the root still work, and feet stay on the floor.
  */
-const PUNCH_BAG_HEIGHT = 1.9;
+const PUNCH_BAG_HEIGHT = 1.9 * 1.75;
 
 function fitEnemyToPunchBagHeight(root: THREE.Group) {
   const inner = new THREE.Group();

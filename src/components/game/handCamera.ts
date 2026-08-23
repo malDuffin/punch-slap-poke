@@ -258,35 +258,23 @@ function classifyRps(lm: NormalizedLandmark[]): {
   const thumbTip = lm[4]!;
   const indexTip = lm[8]!;
   const indexPipLm = lm[6]!;
-  const indexMcpLm = lm[5]!;
   const palmW = dist(lm[5]!, lm[17]!) || 0.08;
 
-  // Half-heart: ONLY thumb + index. Ignore the other fingers.
+  // Half-heart / C: ONLY thumb + index. Ignore middle, ring, pinky.
+  // Thumb below the index (image y down), index curved, thumb horizontal or down.
   {
     const idxCos = fingerBendCos(lm, 8, 6, 5);
-    const pipD = dist(wristLm, indexPipLm);
-    const indexReach = dist(indexTip, wristLm);
     const aperture = dist(thumbTip, indexTip);
-    const thumbReach = dist(thumbTip, wristLm);
     const toPip = dist(thumbTip, indexPipLm);
-    const tx = thumbTip.x - wristLm.x, ty = thumbTip.y - wristLm.y, tz = (thumbTip.z ?? 0) - (wristLm.z ?? 0);
-    const ix = indexTip.x - wristLm.x, iy = indexTip.y - wristLm.y, iz = (indexTip.z ?? 0) - (wristLm.z ?? 0);
-    const tl = Math.hypot(tx, ty, tz), il = Math.hypot(ix, iy, iz);
-    const cosSpread = (tl > 1e-5 && il > 1e-5) ? (tx * ix + ty * iy + tz * iz) / (tl * il) : 1;
-    const sinSpread = Math.sqrt(Math.max(0, 1 - cosSpread * cosSpread));
-    const indexCurl = idxCos > -0.58 && idxCos < 0.42 && indexReach > pipD * 0.92 && indexReach > palmW * 0.55;
-    const openC = aperture > palmW * 0.42 && aperture < palmW * 2.6;
-    const thumbOutC = thumbReach > palmW * 0.32 && toPip > palmW * 0.22;
-    const spreadOk = cosSpread < 0.88 && cosSpread > -0.15 && sinSpread > 0.22;
-    // Image y grows downward — index should sit above the thumb for a standing C.
-    const indexOnTop = indexTip.y <= thumbTip.y + 0.03;
-    const openX = indexTip.x - thumbTip.x, openY = indexTip.y - thumbTip.y;
-    const openLen = Math.hypot(openX, openY) || 1e-5;
-    const armX = indexMcpLm.x - wristLm.x, armY = indexMcpLm.y - wristLm.y;
-    const armLen = Math.hypot(armX, armY) || 1e-5;
-    const along = Math.abs(openX * armX + openY * armY) / (openLen * armLen);
-    const openingAcross = along < 0.82;
-    if (indexCurl && openC && thumbOutC && spreadOk && indexOnTop && openingAcross) {
+    const thumbMcp = lm[2]!;
+    const tlen = dist(thumbTip, thumbMcp) || 1e-5;
+    const thumbPitchImg = (thumbTip.y - thumbMcp.y) / tlen; // image y down: + = pointing down
+    const indexCurved = idxCos > -0.78 && idxCos < 0.78;
+    const thumbBelow = thumbTip.y >= indexTip.y - 0.04 && thumbTip.y >= indexPipLm.y - 0.05;
+    const thumbHorizOrDown = thumbPitchImg > -0.38;
+    const openC = aperture > palmW * 0.28 && aperture < palmW * 2.9;
+    const thumbJaw = toPip > palmW * 0.16;
+    if (indexCurved && thumbBelow && thumbHorizOrDown && openC && thumbJaw) {
       return { gesture: "heart", mode: null, confidence: 0.92, label: "half_heart" };
     }
   }
