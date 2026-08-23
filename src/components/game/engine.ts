@@ -99,6 +99,10 @@ import {
 
 const MAX_WAVES = 999; // endless prototype — UI still shows "loop" milestones
 const LOOP_LEN = 8; // champion banner every N waves, then harder
+/** How far ahead of the player enemies appear (meters). */
+const ENEMY_SPAWN_AHEAD = 8.5;
+/** Min walk-distance before the next enemy may spawn (meters). */
+const ENEMY_SPAWN_GAP = 3.0;
 /** Designed XR eye height (meters). Headset Y at tap is mapped onto this so 4ft and 7ft see the same world. */
 const XR_DESIGN_EYE = 1.55;
 const TUTORIAL_ORDER = ["wave", "punch", "slap", "poke", "heart", "enter", "countdown"];
@@ -310,6 +314,7 @@ export class GloveFightEngine {
 	entities = [];
 	spawnQueue = [];
 	waveEnemies = 0;
+	lastSpawnedEnemy = null;
 	waveKills = 0;
 	nextHazard = 0;
 	time = 0;
@@ -929,6 +934,7 @@ export class GloveFightEngine {
 	startTutorial() {
 		this.spawnQueue = [];
 		this.waveEnemies = 0;
+		this.lastSpawnedEnemy = null;
 		this.waveKills = 0;
 		this.tutorialAdvanceAt = 0;
 		this.tutorialHold = 0;
@@ -1842,6 +1848,7 @@ export class GloveFightEngine {
 		this.countdownT = 3;
 		this.spawnQueue = [];
 		this.waveEnemies = 0;
+		this.lastSpawnedEnemy = null;
 		this.setPhase("readying");
 		this.layoutXrCountdownHud(true);
 		this.tickXrCountdown(0);
@@ -5527,6 +5534,7 @@ export class GloveFightEngine {
 		}
 		this.spawnQueue = [];
 		this.waveEnemies = 0;
+		this.lastSpawnedEnemy = null;
 		this.waveKills = 0;
 		this.countdownT = null;
 		this.xrIntroT = 0;
@@ -6223,6 +6231,7 @@ export class GloveFightEngine {
 		this.wave = n;
 		this.waveKills = 0;
 		this.spawnQueue = [];
+		this.lastSpawnedEnemy = null;
 		// Endless ramp: starts gentle, keeps getting denser (cap per-wave count only)
 		const count = n <= 1 ? 1 : n === 2 ? 2 : Math.min(this.xrActive || this.xrHeadset ? 8 : 12, 1 + Math.ceil(n * 0.7));
 		this.waveEnemies = count;
@@ -6233,13 +6242,11 @@ export class GloveFightEngine {
 			if (n >= 4 && i % 3 === 1) type = "rusher";
 			if (n >= 5 && i % 4 === 2) type = "thrower";
 			if (n >= 7 && i % 5 === 0) type = "thrower";
-			// Later loops: more rushers/throwers
 			if (loop >= 2 && i % 2 === 0) type = i % 3 === 0 ? "thrower" : "rusher";
 			if (loop >= 3 && i % 4 === 1) type = "thrower";
-			const gap = n <= 2 ? 2.4 : Math.max(0.85, 2.1 - n * 0.07 - (loop - 1) * 0.12);
 			this.spawnQueue.push({
-				t: 0.9 + i * gap,
-				type
+				t: i === 0 ? 0.7 : 0,
+				type,
 			});
 		}
 		const label = loop > 1 ? `Wave ${n} · Harder ${loop}` : `Wave ${n}`;
@@ -7854,12 +7861,7 @@ export class GloveFightEngine {
 
 	spawnEnemy(type) {
 		const mesh = makeEnemy(this.palette, type);
-		const player = this.getPlayerPos();
-		const ahead = 7.2 + Math.random() * 2.8;
-		const lane = (Math.random() - 0.5) * 2;
-		const rawX = THREE.MathUtils.clamp(player.x * 0.35 + lane * this.pathHalfWidth * 0.85, -this.pathHalfWidth, this.pathHalfWidth);
-		const p = this.clampToPath(rawX, player.z - ahead);
-		const pos = new THREE.Vector3(p.x, 0, p.z);
+		const pos = this.enemySpawnPoint();
 		mesh.position.copy(pos);
 		this.scene.add(mesh);
 		const loop = Math.max(1, Math.ceil(this.wave / LOOP_LEN));
@@ -7867,7 +7869,7 @@ export class GloveFightEngine {
 		const bar = makeHpBar();
 		bar.position.y = 3.64;
 		mesh.add(bar);
-		this.entities.push({
+		const rec = {
 			id: this.idSeq++,
 			kind: "enemy",
 			mesh,
@@ -7886,11 +7888,52 @@ export class GloveFightEngine {
 			hand: null,
 			powered: false,
 			bar,
-			squash: 1
-		});
+			squash: 1,
+			spawnPos: pos.clone(),
+		};
+		this.entities.push(rec);
+		this.lastSpawnedEnemy = rec;
 		mesh.scale.setScalar(.01);
 		this.burst(pos.clone().add(new THREE.Vector3(0, .5, 0)), 16777215, 10);
 		this.spawnRing(pos.clone().add(new THREE.Vector3(0, .05, 0)), 16777215);
+	}
+	enemySpawnPoint() {
+		const player = this.getPlayerPos();
+		const lane = (Math.random() - 0.5) * this.pathHalfWidth * 0.45;
+		const rawX = THREE.MathUtils.clamp(player.x * 0.35 + lane, -this.pathHalfWidth, this.pathHalfWidth);
+		const p = this.clampToPath(rawX, player.z - ENEMY_SPAWN_AHEAD);
+		return new THREE.Vector3(p.x, 0, p.z);
+	}
+	/** Next enemy only after the last one has walked far enough to leave a spawn gap. */
+	canSpawnNextEnemy() {
+		const last = this.lastSpawnedEnemy;
+		if (last?.alive && last.mesh) {
+			if ((last.age || 0) < 0.4) return false;
+			const sp = last.spawnPos;
+			if (sp) {
+				const moved = Math.hypot(last.mesh.position.x - sp.x, last.mesh.position.z - sp.z);
+				if (moved < ENEMY_SPAWN_GAP) return false;
+			}
+		}
+		const player = this.getPlayerPos();
+		const spawnZ = player.z - ENEMY_SPAWN_AHEAD;
+		for (const e of this.entities) {
+			if (!e.alive || e.kind !== "enemy" || !e.mesh) continue;
+			const dz = Math.abs(e.mesh.position.z - spawnZ);
+			const dx = Math.abs(e.mesh.position.x - player.x);
+			if (dz < ENEMY_SPAWN_GAP && dx < ENEMY_SPAWN_GAP) return false;
+		}
+		return true;
+	}
+	tickEnemySpawns(dt) {
+		if (this.phase !== "playing" || !this.spawnQueue.length) return;
+		const s = this.spawnQueue[0];
+		s.t = (s.t || 0) - dt;
+		if (s.t > 0) return;
+		if (!this.canSpawnNextEnemy()) return;
+		this.spawnEnemy(s.type);
+		this.spawnQueue.shift();
+		this.emitHud();
 	}
 	spawnHazard() {
 		const player = this.getPlayerPos();
@@ -9538,15 +9581,7 @@ export class GloveFightEngine {
 		if (this.mobileFireL) this.tryAttack("L");
 		if (this.mobileFireR) this.tryAttack("R");
 		if (this.phase === "playing") {
-			for (let i = this.spawnQueue.length - 1; i >= 0; i--) {
-				const s = this.spawnQueue[i];
-				s.t -= dt;
-				if (s.t <= 0) {
-					this.spawnEnemy(s.type);
-					this.spawnQueue.splice(i, 1);
-					this.emitHud();
-				}
-			}
+			this.tickEnemySpawns(dt);
 			this.nextHazard -= dt;
 			if (this.nextHazard <= 0) {
 				this.spawnHazard();
