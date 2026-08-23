@@ -102,15 +102,17 @@ export interface HudState {
   /** Sandbox-only pose recorder (grok-sandbox / local vite) */
   sandboxTools?: boolean;
   poseCal?: {
-    i: number;
-    total: number;
-    kind: string;
+    stage: "live" | "train";
+    target: string | null;
     title: string;
-    prompt: string;
-    stage: "countdown" | "hold" | "done";
-    countdown: number | null;
-    haveL: boolean;
-    haveR: boolean;
+    hint: string;
+    liveL: { label: string; conf: number; kind: string } | null;
+    liveR: { label: string; conf: number; kind: string } | null;
+    yes: number;
+    no: number;
+    hold: "yes" | "no" | null;
+    holdPct: number;
+    shapes: { id: string; title: string; yes: number; no: number }[];
   } | null;
 }
 

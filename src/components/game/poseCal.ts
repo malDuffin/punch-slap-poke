@@ -214,3 +214,210 @@ export function averageHandRecs(list: HandPoseRec[]): HandPoseRec | null {
   }
   return Object.keys(joints).length >= 6 ? { joints } : null;
 }
+
+export type ShapeKind =
+  | "punch"
+  | "slap"
+  | "poke"
+  | "heart"
+  | "thumbs"
+  | "thumbsDown"
+  | "peace"
+  | "birdie"
+  | "spock"
+  | "rockOn";
+
+export const SHAPE_CATALOG: {
+  id: ShapeKind;
+  title: string;
+  hint: string;
+  combat?: "punch" | "slap" | "poke";
+  social?: string;
+}[] = [
+  { id: "punch", title: "Rock", hint: "Closed fist", combat: "punch" },
+  { id: "slap", title: "Paper", hint: "Open palm — four fingers", combat: "slap" },
+  { id: "poke", title: "Scissors", hint: "Index + middle out, ring + pinky in", combat: "poke" },
+  { id: "heart", title: "Half-heart", hint: "Thumb + curled index C", social: "heart" },
+  { id: "thumbs", title: "Thumbs up", hint: "Thumb out of a fist", social: "thumbs" },
+  { id: "thumbsDown", title: "Thumbs down", hint: "Thumb pointing down", social: "thumbsDown" },
+  { id: "peace", title: "Peace / V", hint: "V sign, fingers up", social: "peace" },
+  { id: "birdie", title: "Birdie", hint: "Middle finger only", social: "birdie" },
+  { id: "spock", title: "Spock", hint: "Vulcan split", social: "spock" },
+  { id: "rockOn", title: "Rock on", hint: "Index + pinky horns", social: "rockOn" },
+];
+
+export function shapeMeta(id: string) {
+  return SHAPE_CATALOG.find((s) => s.id === id) || null;
+}
+
+export function shapeTitle(id: string) {
+  return shapeMeta(id)?.title || id;
+}
+
+const SHAPE_BANK_KEY = "gf-shape-bank-v1";
+const FEAT_JOINTS = [
+  "thumb-tip",
+  "index-finger-tip",
+  "middle-finger-tip",
+  "ring-finger-tip",
+  "pinky-finger-tip",
+  "thumb-phalanx-proximal",
+  "index-finger-phalanx-proximal",
+  "middle-finger-phalanx-proximal",
+  "ring-finger-phalanx-proximal",
+  "pinky-finger-phalanx-proximal",
+] as const;
+
+export type ShapeBank = Partial<Record<ShapeKind, { yes: number[][]; no: number[][] }>>;
+
+let _bankCache: ShapeBank | null = null;
+
+export function loadShapeBank(): ShapeBank {
+  if (_bankCache) return _bankCache;
+  if (typeof localStorage === "undefined") {
+    _bankCache = {};
+    return _bankCache;
+  }
+  try {
+    const raw = localStorage.getItem(SHAPE_BANK_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    _bankCache = parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    _bankCache = {};
+  }
+  return _bankCache!;
+}
+
+export function saveShapeBank(bank: ShapeBank) {
+  _bankCache = bank;
+  _calRev++;
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SHAPE_BANK_KEY, JSON.stringify(bank));
+  } catch {
+    /* */
+  }
+}
+
+export function clearShapeBank() {
+  _bankCache = {};
+  _calRev++;
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(SHAPE_BANK_KEY);
+  } catch {
+    /* */
+  }
+}
+
+export function bankCounts(kind: string): { yes: number; no: number } {
+  const b = loadShapeBank()[kind as ShapeKind];
+  return { yes: b?.yes?.length || 0, no: b?.no?.length || 0 };
+}
+
+export function featFromRec(rec: HandPoseRec | null, mirrorX = false): number[] | null {
+  if (!rec?.joints) return null;
+  const mcp = rec.joints["middle-finger-metacarpal"]?.p || rec.joints["index-finger-metacarpal"]?.p;
+  const palm = Math.max(0.04, mcp ? Math.hypot(mcp[0], mcp[1], mcp[2]) : 0.08);
+  const out: number[] = [];
+  let n = 0;
+  for (const name of FEAT_JOINTS) {
+    const p = rec.joints[name]?.p;
+    if (!p) {
+      out.push(0, 0, 0);
+      continue;
+    }
+    n++;
+    const x = (mirrorX ? -p[0] : p[0]) / palm;
+    out.push(x, p[1] / palm, p[2] / palm);
+  }
+  return n >= 4 ? out : null;
+}
+
+export function featDist(a: number[], b: number[]) {
+  const n = Math.min(a.length, b.length);
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] || 0) - (b[i] || 0);
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+
+const MAX_EX = 24;
+
+export function addShapeExample(kind: ShapeKind, polarity: "yes" | "no", feat: number[]) {
+  const bank = { ...loadShapeBank() };
+  const cur = bank[kind]
+    ? { yes: [...(bank[kind]!.yes || [])], no: [...(bank[kind]!.no || [])] }
+    : { yes: [] as number[][], no: [] as number[][] };
+  const list = polarity === "yes" ? cur.yes : cur.no;
+  list.push(feat);
+  while (list.length > MAX_EX) list.shift();
+  bank[kind] = cur;
+  saveShapeBank(bank);
+  return { yes: cur.yes.length, no: cur.no.length };
+}
+
+export type BankGuess = { kind: ShapeKind; conf: number; alt: ShapeKind | null; d: number };
+
+export function classifyFromBank(feat: number[] | null): BankGuess | null {
+  if (!feat) return null;
+  const bank = loadShapeBank();
+  let best: ShapeKind | null = null;
+  let bestD = 99;
+  let secondD = 99;
+  let second: ShapeKind | null = null;
+  for (const spec of SHAPE_CATALOG) {
+    const b = bank[spec.id];
+    if (!b?.yes?.length) continue;
+    let dPos = Infinity;
+    for (const y of b.yes) dPos = Math.min(dPos, featDist(feat, y));
+    let dNeg = Infinity;
+    for (const n of b.no || []) dNeg = Math.min(dNeg, featDist(feat, n));
+    if (Number.isFinite(dNeg) && dNeg + 0.04 < dPos) continue;
+    if (dPos < bestD) {
+      secondD = bestD;
+      second = best;
+      bestD = dPos;
+      best = spec.id;
+    } else if (dPos < secondD) {
+      secondD = dPos;
+      second = spec.id;
+    }
+  }
+  if (!best || bestD > 1.55) return null;
+  const closeness = Math.exp(-bestD * 1.45);
+  const gap = secondD < 90 ? (secondD - bestD) / (secondD + 0.08) : 0.55;
+  const conf = Math.max(0.08, Math.min(0.98, closeness * 0.62 + Math.max(0, gap) * 0.38));
+  return { kind: best, conf, alt: second, d: bestD };
+}
+
+export function clsFromShape(kind: ShapeKind, conf = 0.8) {
+  const meta = shapeMeta(kind);
+  if (kind === "peace") return { mode: "poke", gesture: "peace", curl: 2, conf, label: meta?.title || "Peace" };
+  if (meta?.combat) return { mode: meta.combat, gesture: meta.combat, curl: 2, conf, label: meta.title };
+  return { mode: null, gesture: kind, curl: 2, conf, label: meta?.title || kind };
+}
+
+export function kindFromCls(cls: { mode?: string | null; gesture?: string | null } | null): ShapeKind | null {
+  if (!cls) return null;
+  const g = cls.gesture;
+  if (g === "heart" || g === "thumbs" || g === "thumbsDown" || g === "peace" || g === "birdie" || g === "spock" || g === "rockOn") return g;
+  if (g === "punch" || cls.mode === "punch") return "punch";
+  if (g === "slap" || cls.mode === "slap") return "slap";
+  if (g === "poke" || cls.mode === "poke") return "poke";
+  return null;
+}
+
+export function mergeCalibratedPoseSide(kind: PoseCalKind, side: "L" | "R", rec: HandPoseRec) {
+  const cur = loadPoseCal();
+  const prev = cur[kind];
+  savePoseCal({
+    ...cur,
+    [kind]: {
+      L: side === "L" ? rec : prev?.L || rec,
+      R: side === "R" ? rec : prev?.R || rec,
+    },
+  });
+}

@@ -55,12 +55,21 @@ import {
 	POSE_CAL_ORDER,
 	POSE_CAL_META,
 	XR_HAND_JOINTS,
+	SHAPE_CATALOG,
 	recordHandFromPoses,
 	recordHandFromLandmarks,
-	averageHandRecs,
-	mergeCalibratedPose,
+	mergeCalibratedPoseSide,
 	clearPoseCal,
+	clearShapeBank,
 	poseCalRevision,
+	featFromRec,
+	classifyFromBank,
+	addShapeExample,
+	bankCounts,
+	clsFromShape,
+	kindFromCls,
+	shapeTitle,
+	shapeMeta,
 } from "./poseCal";
 import {
 	isHeadsetLike,
@@ -259,6 +268,11 @@ export class GloveFightEngine {
 	poseGuideKind = null;
 	poseCal = null;
 	_calibrateQueued = false;
+	poseEditBtns = [];
+	poseLiveL = null;
+	poseLiveR = null;
+	poseLabelL = null;
+	poseLabelR = null;
 	xrHandSrcL = null;
 	xrHandSrcR = null;
 	xrCalFrame = null;
@@ -764,6 +778,15 @@ export class GloveFightEngine {
 				this.resetPoseCalibrate();
 				return { phase: this.phase };
 			};
+			w.__gfPoseShape = (id) => {
+				this.selectPoseTarget(id || null);
+				return { target: this.poseCal?.target || null };
+			};
+			w.__gfPoseSample = (polarity) => {
+				this.beginPoseSample(polarity === "no" ? "no" : "yes");
+				return { hold: this.poseCal?.hold || null };
+			};
+			w.__gfPoseBank = () => SHAPE_CATALOG.map((s) => ({ id: s.id, title: s.title, ...bankCounts(s.id) }));
 		}
 	}
 	dispose() {
@@ -891,7 +914,7 @@ export class GloveFightEngine {
 		if (this.xrActive) return side === "L" ? this.xrLiveL : this.xrLiveR;
 		if (this.cameraHands && this.lastTrackFrame?.hands) {
 			const h = this.lastTrackFrame.hands.find((x) => x.side === side);
-			if (h) return { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl };
+			if (h) return { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl, conf: h.conf };
 		}
 		return { mode: this.getHandMode(side), gesture: side === "L" ? this.handGestureL : this.handGestureR, curl: 2 };
 	}
@@ -1176,8 +1199,9 @@ export class GloveFightEngine {
 	}
 
 	updatePoseGuides() {
-		const kind = this.phase === "calibrate" && this.poseCal
-			? POSE_CAL_ORDER[this.poseCal.i]
+		const kind = this.phase === "calibrate" && this.poseCal?.target
+			&& (this.poseCal.target === "punch" || this.poseCal.target === "slap" || this.poseCal.target === "poke" || this.poseCal.target === "heart")
+			? this.poseCal.target
 			: (this.phase === "tutorial" && (this.tutorialLockMode === "punch" || this.tutorialLockMode === "slap" || this.tutorialLockMode === "poke" || this.tutorialLockMode === "heart")
 				? this.tutorialLockMode
 				: null);
@@ -1216,7 +1240,7 @@ export class GloveFightEngine {
 			}
 			placePoseGuide(g, pos, q, 0.18);
 			const matched = this.phase === "calibrate"
-				? !!(this.poseCal && (side === "L" ? this.poseCal.haveL : this.poseCal.haveR))
+				? (this.poseLiveKind(side) === kind)
 				: this.isTutorialShape(side, kind);
 			g.traverse((o) => {
 				if (!o.isMesh || !o.material) return;
@@ -1245,25 +1269,31 @@ export class GloveFightEngine {
 		this.audio.unlock?.();
 		this.audio.click?.();
 		this.poseCal = {
-			i: 0,
-			stage: "countdown",
-			t: 3,
-			samplesL: [],
-			samplesR: [],
-			haveL: false,
-			haveR: false,
-			savedAt: 0,
+			stage: "live",
+			target: null,
+			hold: null,
+			holdT: 0,
+			holdNeed: 0.85,
+			hover: null,
+			hoverT: 0,
+			clickCd: 0,
+			hudAt: 0,
 		};
-		this.countdownT = 3;
+		this.poseEditBtns = [];
+		this.countdownT = null;
 		this.setPhase("calibrate");
-		this.ensurePoseGuides("punch");
-		const meta = POSE_CAL_META.punch;
-		this.pushMsg(meta.title + " — get ready", 1.4);
+		this.clearPoseGuides();
+		this.pushMsg("Shape editor — make a pose", 1.6);
 		if (!this.xrActive && (this.xrHeadset || this.xrModeVr)) {
 			this._calibrateQueued = true;
 			this.enterXR("vr");
 		} else if (!this.xrActive && !this.cameraHands) {
 			void this.enableCameraHands();
+		}
+		this.layoutXrCountdownHud(true);
+		if (this.xrHud) {
+			this.xrHud.position.set(0, 0.04, -0.9);
+			this.xrHud.scale.setScalar(1.52);
 		}
 		this.paintXrHud(true);
 		this.emitHud();
@@ -1272,16 +1302,75 @@ export class GloveFightEngine {
 	cancelPoseCalibrate() {
 		this.poseCal = null;
 		this.countdownT = null;
+		this.poseEditBtns = [];
 		this.clearPoseGuides();
+		this.clearPoseLiveLabels();
+		this.layoutXrCountdownHud(false);
 		this.setPhase("menu");
-		this.pushMsg("Shape setup cancelled", 1.2);
+		this.pushMsg("Shape editor closed", 1.2);
 	}
 
 	resetPoseCalibrate() {
 		clearPoseCal();
+		clearShapeBank();
 		this.clearPoseGuides();
-		this.pushMsg("Hand shapes reset to defaults", 1.4);
+		this.pushMsg("Examples and ghosts reset", 1.4);
+		this.paintXrHud(true);
 		this.emitHud();
+	}
+
+	selectPoseTarget(id) {
+		if (!this.poseCal) return;
+		if (!id || id === "live") {
+			this.poseCal.target = null;
+			this.poseCal.stage = "live";
+			this.poseCal.hold = null;
+			this.clearPoseGuides();
+			this.pushMsg("Live read", 0.8);
+		} else {
+			this.poseCal.target = id;
+			this.poseCal.stage = "train";
+			this.poseCal.hold = null;
+			this.poseCal.holdT = 0;
+			this.pushMsg("Train " + shapeTitle(id), 1.0);
+		}
+		this.paintXrHud(true);
+		this.emitHud();
+	}
+
+	beginPoseSample(polarity) {
+		if (!this.poseCal?.target) return;
+		if (this.poseCal.hold === polarity) return;
+		this.poseCal.hold = polarity;
+		this.poseCal.holdT = 0;
+		this.poseCal.holdNeed = 0.85;
+		this.pushMsg(polarity === "yes" ? "Hold — this is it" : "Hold — not this", 0.9);
+		this.paintXrHud(true);
+		this.emitHud();
+	}
+
+	poseLiveKind(side) {
+		const live = side === "L" ? this.poseLiveL : this.poseLiveR;
+		return live?.kind || null;
+	}
+
+	blendClassWithBank(cls, rec, side) {
+		const feat = featFromRec(rec, side === "L");
+		const bank = classifyFromBank(feat);
+		const rulesKind = kindFromCls(cls);
+		const rulesConf = typeof cls?.conf === "number" ? cls.conf : (cls ? 0.7 : 0);
+		if (bank && bank.conf >= 0.62) {
+			if (!rulesKind || bank.kind === rulesKind || bank.conf >= 0.76) {
+				const out = clsFromShape(bank.kind, bank.conf);
+				return out;
+			}
+		}
+		if (cls) {
+			const title = rulesKind ? shapeTitle(rulesKind) : (cls.gesture || cls.mode || "?");
+			return { ...cls, conf: bank && rulesKind && bank.kind === rulesKind ? Math.max(rulesConf, bank.conf) : rulesConf, label: title };
+		}
+		if (bank) return clsFromShape(bank.kind, bank.conf);
+		return null;
 	}
 
 	captureCalHand(side) {
@@ -1309,105 +1398,157 @@ export class GloveFightEngine {
 		return null;
 	}
 
+	refreshPoseLive() {
+		const pack = (side) => {
+			const cls = this.liveHandClass(side);
+			const rec = this.captureCalHand(side);
+			const blended = this.blendClassWithBank(cls, rec, side);
+			if (!blended && !cls) return null;
+			const kind = kindFromCls(blended || cls);
+			const label = blended?.label || (kind ? shapeTitle(kind) : (cls?.gesture || cls?.mode || "?"));
+			const conf = typeof blended?.conf === "number" ? blended.conf : (cls ? 0.62 : 0);
+			return { kind: kind || "", label, conf, rec };
+		};
+		this.poseLiveL = pack("L");
+		this.poseLiveR = pack("R");
+	}
+
+	commitPoseSample() {
+		const st = this.poseCal;
+		if (!st?.target || !st.hold) return;
+		const polarity = st.hold;
+		const kind = st.target;
+		let n = 0;
+		for (const side of ["L", "R"]) {
+			const rec = this.captureCalHand(side);
+			const feat = featFromRec(rec, side === "L");
+			if (!feat) continue;
+			addShapeExample(kind, polarity, feat);
+			if (polarity === "yes" && rec && (kind === "punch" || kind === "slap" || kind === "poke" || kind === "heart")) {
+				mergeCalibratedPoseSide(kind, side, rec);
+			}
+			n++;
+		}
+		st.hold = null;
+		st.holdT = 0;
+		if (n) {
+			this.audio.click?.();
+			const c = bankCounts(kind);
+			this.pushMsg(shapeTitle(kind) + "  yes " + c.yes + " · no " + c.no, 1.1);
+			if (kind === "punch" || kind === "slap" || kind === "poke" || kind === "heart") {
+				this.clearPoseGuides();
+			}
+		} else {
+			this.pushMsg("Show a hand to sample", 1.1);
+		}
+		this.paintXrHud(true);
+		this.emitHud();
+	}
+
+	handlePoseEditAction(id) {
+		if (!id || !this.poseCal) return;
+		if (id === "done") {
+			this.cancelPoseCalibrate();
+			return;
+		}
+		if (id === "reset") {
+			this.resetPoseCalibrate();
+			return;
+		}
+		if (id === "live") {
+			this.selectPoseTarget(null);
+			return;
+		}
+		if (id === "yes" || id === "no") {
+			this.beginPoseSample(id);
+			return;
+		}
+		if (String(id).startsWith("shape:")) {
+			this.selectPoseTarget(String(id).slice(6));
+		}
+	}
+
+	hitPoseEditButton() {
+		const mesh = this.xrHudMesh;
+		const btns = this.poseEditBtns || [];
+		if (!mesh || !this.xrHud?.visible || !btns.length) return null;
+		const origin = new THREE.Vector3();
+		const dir = new THREE.Vector3();
+		let got = false;
+		for (const side of ["R", "L"]) {
+			const tip = this.getIndexTipWorld(side);
+			const wrist = this.getTrackedWristWorld(side)?.pos;
+			if (!tip || !wrist) continue;
+			dir.copy(tip).sub(wrist);
+			if (dir.lengthSq() < 1e-8) continue;
+			dir.normalize();
+			origin.copy(wrist);
+			got = true;
+			break;
+		}
+		if (!got) return null;
+		const ray = new THREE.Raycaster(origin, dir, 0.02, 2.4);
+		const hits = ray.intersectObject(mesh, false);
+		if (!hits.length || !hits[0].uv) return null;
+		const uv = hits[0].uv;
+		const x = uv.x * (this.xrHudCanvas?.width || 1024);
+		const y = (1 - uv.y) * (this.xrHudCanvas?.height || 600);
+		for (const b of btns) {
+			if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id;
+		}
+		return null;
+	}
+
+	getIndexTipWorld(side) {
+		if (this.xrActive && this.xrCalFrame && this.xrCalRef) {
+			const hand = side === "L" ? this.xrHandSrcL : this.xrHandSrcR;
+			const j = hand?.get?.("index-finger-tip") || hand?.get?.("index-finger-phalanx-distal");
+			if (j) {
+				const pose = safeGetJointPose(this.xrCalFrame, j, this.xrCalRef);
+				if (pose) {
+					return this.xrRefToWorld(new THREE.Vector3(
+						pose.transform.position.x,
+						pose.transform.position.y,
+						pose.transform.position.z,
+					));
+				}
+			}
+		}
+		return null;
+	}
+
 	tickPoseCal(dt) {
 		if (this.phase !== "calibrate" || !this.poseCal) return;
+		this.refreshPoseLive();
 		this.updatePoseGuides();
+		this.updatePoseLiveLabels();
 		const st = this.poseCal;
-		const kind = POSE_CAL_ORDER[st.i];
-		const meta = POSE_CAL_META[kind];
-		const L = this.captureCalHand("L");
-		const R = this.captureCalHand("R");
-		const matchL = this.isTutorialShape("L", kind);
-		const matchR = this.isTutorialShape("R", kind);
-		st.haveL = matchL;
-		st.haveR = matchR;
+		st.clickCd = Math.max(0, (st.clickCd || 0) - dt);
 
-		if (st.stage === "countdown") {
-			st.t -= dt;
-			const n = Math.max(1, Math.min(3, Math.ceil(st.t)));
-			if (n !== this.countdownT) {
-				this.countdownT = n;
-				if (this.audio.countdown) this.audio.countdown(String(n));
-				else this.audio.click?.();
-				this.pushMsg(String(n), 0.9);
-				this.paintXrHud(true);
-				this.emitHud();
+		if (this.xrActive) {
+			const hit = this.hitPoseEditButton();
+			if (hit === st.hover) st.hoverT = (st.hoverT || 0) + dt;
+			else {
+				st.hover = hit;
+				st.hoverT = 0;
 			}
-			if (st.t <= 0) {
-				st.stage = "hold";
-				st.t = 1.6;
-				st.samplesL = [];
-				st.samplesR = [];
-				this.countdownT = null;
-				this.pushMsg(meta.prompt, 1.6);
-				this.paintXrHud(true);
-				this.emitHud();
+			const just = (this.xrSelectR && !this.xrPrevSelectR) || (this.xrSelectL && !this.xrPrevSelectL);
+			if (hit && st.clickCd <= 0 && (st.hoverT > 0.38 || just)) {
+				st.clickCd = 0.55;
+				st.hoverT = 0;
+				this.handlePoseEditAction(hit);
 			}
-			return;
 		}
 
-		if (st.stage === "hold") {
-			if (matchL && L) st.samplesL.push(L);
-			if (matchR && R) st.samplesR.push(R);
-			st.t -= dt;
-			if (st.t > 0) {
-				if (this.time - (st.hudAt || 0) > 0.25) {
-					st.hudAt = this.time;
-					this.paintXrHud(true);
-					this.emitHud();
-				}
-				return;
-			}
-			if ((st.samplesL.length < 4 || st.samplesR.length < 4) && (st.waited || 0) < 6) {
-				st.t = 1.4;
-				st.waited = (st.waited || 0) + 1;
-				this.pushMsg("Hold " + meta.title.toLowerCase() + " with both hands", 1.2);
-				this.paintXrHud(true);
-				this.emitHud();
-				return;
-			}
-			const recL = averageHandRecs(st.samplesL);
-			const recR = averageHandRecs(st.samplesR);
-			if (recL && recR) {
-				mergeCalibratedPose(kind, recL, recR);
-				this.clearPoseGuides();
-				this.ensurePoseGuides(kind);
-				this.pushMsg(meta.title + " saved", 0.9);
-			} else {
-				this.pushMsg("Couldn’t lock both hands — skipped " + meta.title, 1.2);
-			}
-			st.i += 1;
-			st.waited = 0;
-			if (st.i >= POSE_CAL_ORDER.length) {
-				st.stage = "done";
-				st.t = 1.4;
-				this.countdownT = null;
-				this.pushMsg("Hand shapes saved", 1.6);
-				this.paintXrHud(true);
-				this.emitHud();
-				return;
-			}
-			st.stage = "countdown";
-			st.t = 3;
-			st.samplesL = [];
-			st.samplesR = [];
-			this.countdownT = 3;
-			const next = POSE_CAL_META[POSE_CAL_ORDER[st.i]];
-			this.pushMsg(next.title + " — get ready", 1.2);
+		if (st.hold) {
+			st.holdT = (st.holdT || 0) + dt;
+			if (st.holdT >= (st.holdNeed || 0.85)) this.commitPoseSample();
+		}
+
+		if (this.time - (st.hudAt || 0) > 0.12) {
+			st.hudAt = this.time;
 			this.paintXrHud(true);
 			this.emitHud();
-			return;
-		}
-
-		if (st.stage === "done") {
-			st.t -= dt;
-			if (st.t <= 0) {
-				this.poseCal = null;
-				this.countdownT = null;
-				this.clearPoseGuides();
-				this.setPhase("menu");
-				this.pushMsg("Tutorial ghosts will use your shapes", 2);
-			}
 		}
 	}
 
@@ -2299,6 +2440,10 @@ export class GloveFightEngine {
 			if (this.phase === "calibrate" || this._calibrateQueued) {
 				this._calibrateQueued = false;
 				this.layoutXrCountdownHud(true);
+				if (this.xrHud) {
+					this.xrHud.position.set(0, 0.04, -0.9);
+					this.xrHud.scale.setScalar(1.52);
+				}
 				this.paintXrHud(true);
 			} else if (this.phase === "menu" || this.phase === "gameover") this.startGame();
 			else if (this.phase === "victory" || this.phase === "waveClear") this.continueFromWaveClear();
@@ -3073,7 +3218,7 @@ export class GloveFightEngine {
 			// Vision Pro: pinch/gaze select must NOT punch — hand tracking motion does
 			const tune = this.xrTuning || tuningForVendor(this.xrVendor || this.xrVendorGuess);
 			if (tune.ignoreSelectForAttack) return;
-			if (v && this.xrActive && this.phase !== "paused") this.tryAttack(side);
+			if (v && this.xrActive && this.phase !== "paused" && this.phase !== "calibrate") this.tryAttack(side);
 		};
 		controller.addEventListener("selectstart", setSel(true));
 		controller.addEventListener("selectend", setSel(false));
@@ -3211,9 +3356,13 @@ export class GloveFightEngine {
 				if (!source.hand) continue;
 				const side = source.handedness === "left" ? "L" : source.handedness === "right" ? "R" : null;
 				if (!side) continue;
-				if (side === "L") xrHandL = source.hand;
-				else xrHandR = source.hand;
-				const cls = this.classifyXRHandGesture(frame, refSpace, source.hand);
+				if (side === "L") { xrHandL = source.hand; this.xrHandSrcL = source.hand; }
+				else { xrHandR = source.hand; this.xrHandSrcR = source.hand; }
+				this.xrCalFrame = frame;
+				this.xrCalRef = refSpace;
+				const cls0 = this.classifyXRHandGesture(frame, refSpace, source.hand);
+				const rec = this.captureCalHand(side);
+				const cls = this.blendClassWithBank(cls0, rec, side) || cls0;
 				if (side === "L") {
 					this.xrCurlL = Number.isFinite(cls?.curl) ? cls.curl : 2;
 					this.xrLiveL = cls || null;
@@ -3222,15 +3371,17 @@ export class GloveFightEngine {
 					this.xrLiveR = cls || null;
 				}
 				this.applyXrSocialGesture(side, cls);
-				if (this.detectXRFingerClick(frame, refSpace, source.hand, side)) this.armClickBoost(side);
-				const snip = this.detectXRScissorSnip(frame, refSpace, source.hand, side);
-				if (snip) {
-					this.tryAttack(side, {
-						forceMode: "poke",
-						strikePower: snip.power,
-						handSpeed: snip.speed,
-						fromMotion: true,
-					});
+				if (this.phase !== "calibrate") {
+					if (this.detectXRFingerClick(frame, refSpace, source.hand, side)) this.armClickBoost(side);
+					const snip = this.detectXRScissorSnip(frame, refSpace, source.hand, side);
+					if (snip) {
+						this.tryAttack(side, {
+							forceMode: "poke",
+							strikePower: snip.power,
+							handSpeed: snip.speed,
+							fromMotion: true,
+						});
+					}
 				}
 				const wrist = source.hand.get?.("wrist") || source.hand.get("wrist");
 				if (!wrist) continue;
@@ -4980,13 +5131,241 @@ export class GloveFightEngine {
 		if (this.xrHeadset || this.isMobile) this.applyCheapHudGlass();
 		return mesh;
 	}
+	ensurePoseLiveLabels() {
+		if (this.poseLabelL) return;
+		const make = () => {
+			const canvas = document.createElement("canvas");
+			canvas.width = 512;
+			canvas.height = 128;
+			const tex = new THREE.CanvasTexture(canvas);
+			tex.minFilter = THREE.LinearFilter;
+			tex.generateMipmaps = false;
+			const mesh = new THREE.Mesh(
+				new THREE.PlaneGeometry(0.34, 0.085),
+				new THREE.MeshBasicMaterial({
+					map: tex,
+					transparent: true,
+					depthTest: false,
+					toneMapped: false,
+					side: THREE.DoubleSide,
+				}),
+			);
+			mesh.renderOrder = 26;
+			mesh.visible = false;
+			this.scene.add(mesh);
+			return { mesh, canvas, tex };
+		};
+		this.poseLabelL = make();
+		this.poseLabelR = make();
+	}
+	clearPoseLiveLabels() {
+		for (const lab of [this.poseLabelL, this.poseLabelR]) {
+			if (lab?.mesh) lab.mesh.visible = false;
+		}
+	}
+	updatePoseLiveLabels() {
+		if (this.phase !== "calibrate") {
+			this.clearPoseLiveLabels();
+			return;
+		}
+		this.ensurePoseLiveLabels();
+		const camPos = new THREE.Vector3();
+		this.camera.getWorldPosition(camPos);
+		for (const side of ["L", "R"]) {
+			const lab = side === "L" ? this.poseLabelL : this.poseLabelR;
+			const live = side === "L" ? this.poseLiveL : this.poseLiveR;
+			const tracked = this.xrActive ? this.getTrackedWristWorld(side) : null;
+			const pos = tracked?.pos || this.worldHandPos(side);
+			if (!lab || !pos || !live?.label) {
+				if (lab) lab.mesh.visible = false;
+				continue;
+			}
+			const ctx = lab.canvas.getContext("2d");
+			if (!ctx) continue;
+			ctx.clearRect(0, 0, 512, 128);
+			ctx.fillStyle = "rgba(8,14,24,0.78)";
+			ctx.beginPath();
+			if (typeof ctx.roundRect === "function") ctx.roundRect(8, 16, 496, 96, 28);
+			else ctx.rect(8, 16, 496, 96);
+			ctx.fill();
+			ctx.fillStyle = "#7dffa8";
+			ctx.font = "bold 48px system-ui, Segoe UI, sans-serif";
+			ctx.textAlign = "left";
+			ctx.textBaseline = "middle";
+			ctx.fillText(live.label, 28, 64, 300);
+			ctx.fillStyle = "#ffe08a";
+			ctx.textAlign = "right";
+			ctx.font = "bold 52px system-ui, Segoe UI, sans-serif";
+			ctx.fillText(Math.round(Math.max(0, Math.min(1, live.conf || 0)) * 100) + "%", 488, 64);
+			lab.tex.needsUpdate = true;
+			lab.mesh.position.copy(pos);
+			lab.mesh.position.y += 0.16;
+			lab.mesh.lookAt(camPos);
+			lab.mesh.visible = true;
+		}
+	}
+	paintPoseEditorHud(ctx) {
+		const W = this.xrHudCanvas.width;
+		const H = this.xrHudCanvas.height;
+		this.poseEditBtns = [];
+		const st = this.poseCal || {};
+		const hover = st.hover || null;
+		const rr = (x, y, w, h, r) => {
+			if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, r);
+			else ctx.rect(x, y, w, h);
+		};
+		const btn = (id, x, y, w, h, label, opt = {}) => {
+			this.poseEditBtns.push({ id, x, y, w, h });
+			const on = hover === id || !!opt.on;
+			ctx.beginPath();
+			rr(x, y, w, h, opt.r || 14);
+			ctx.fillStyle = opt.fill || (on ? "rgba(255,224,138,0.28)" : "rgba(16,22,34,0.72)");
+			ctx.fill();
+			ctx.lineWidth = on ? 4 : 2;
+			ctx.strokeStyle = opt.stroke || (on ? "#ffe08a" : "rgba(255,255,255,0.28)");
+			ctx.stroke();
+			ctx.fillStyle = opt.color || (on ? "#ffe08a" : "#f4f1ea");
+			ctx.font = (opt.font || "bold 22px") + " system-ui, Segoe UI, sans-serif";
+			ctx.textAlign = "center";
+			ctx.textBaseline = "middle";
+			ctx.fillText(label, x + w / 2, y + h / 2 + (opt.dy || 0), w - 12);
+		};
+
+		ctx.fillStyle = "rgba(10, 16, 26, 0.46)";
+		ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+		ctx.lineWidth = 4;
+		ctx.beginPath();
+		rr(18, 14, W - 36, H - 28, 34);
+		ctx.fill();
+		ctx.stroke();
+
+		ctx.textAlign = "left";
+		ctx.textBaseline = "middle";
+		ctx.fillStyle = "#ffe08a";
+		ctx.font = "bold 32px system-ui, Segoe UI, sans-serif";
+		ctx.fillText(st.target ? ("TRAIN  " + shapeTitle(st.target).toUpperCase()) : "SHAPE EDITOR", 40, 46, 460);
+
+		btn("live", 510, 24, 108, 42, "Live", { on: !st.target });
+		btn("reset", 628, 24, 128, 42, "Reset");
+		btn("done", 766, 24, 218, 42, "Done", { fill: "rgba(61,214,140,0.22)", stroke: "rgba(125,255,168,0.7)" });
+
+		ctx.fillStyle = "rgba(244,241,234,0.84)";
+		ctx.font = "20px system-ui, Segoe UI, sans-serif";
+		ctx.textAlign = "left";
+		const hint = st.target
+			? ((shapeMeta(st.target)?.hint || "Hold the pose") + "  ·  then This is it or Not this")
+			: "Make a pose — I'll name it. Pick a shape to add yes / no examples.";
+		ctx.fillText(hint, 40, 84, W - 80);
+
+		const drawLive = (side, live, x) => {
+			const on = !!live?.label;
+			ctx.beginPath();
+			rr(x, 104, 456, 86, 18);
+			ctx.fillStyle = on ? "rgba(20, 40, 36, 0.8)" : "rgba(16,22,34,0.55)";
+			ctx.fill();
+			ctx.strokeStyle = on ? "rgba(125,255,168,0.55)" : "rgba(255,255,255,0.18)";
+			ctx.lineWidth = 2;
+			ctx.stroke();
+			ctx.fillStyle = "rgba(244,241,234,0.55)";
+			ctx.font = "bold 20px system-ui, Segoe UI, sans-serif";
+			ctx.textAlign = "left";
+			ctx.textBaseline = "middle";
+			ctx.fillText(side, x + 16, 128);
+			ctx.fillStyle = on ? "#7dffa8" : "rgba(244,241,234,0.4)";
+			ctx.font = "bold 30px system-ui, Segoe UI, sans-serif";
+			ctx.fillText(on ? live.label : "—", x + 48, 140, 250);
+			const pct = on ? Math.round(Math.max(0, Math.min(1, live.conf || 0)) * 100) : 0;
+			ctx.textAlign = "right";
+			ctx.fillStyle = on ? "#ffe08a" : "rgba(244,241,234,0.3)";
+			ctx.font = "bold 34px system-ui, Segoe UI, sans-serif";
+			ctx.fillText(on ? pct + "%" : "", x + 438, 140);
+			if (on) {
+				ctx.fillStyle = "rgba(16,14,24,0.7)";
+				ctx.beginPath();
+				rr(x + 16, 168, 424, 12, 6);
+				ctx.fill();
+				ctx.fillStyle = "#7dffa8";
+				ctx.beginPath();
+				rr(x + 16, 168, Math.max(8, 424 * Math.max(0, Math.min(1, live.conf || 0))), 12, 6);
+				ctx.fill();
+			}
+		};
+		drawLive("L", this.poseLiveL, 40);
+		drawLive("R", this.poseLiveR, 528);
+
+		const cols = 5;
+		const gap = 10;
+		const bw = (W - 80 - gap * (cols - 1)) / cols;
+		const bh = 50;
+		const gridY = 204;
+		SHAPE_CATALOG.forEach((s, i) => {
+			const col = i % cols;
+			const row = Math.floor(i / cols);
+			const x = 40 + col * (bw + gap);
+			const y = gridY + row * (bh + 10);
+			const c = bankCounts(s.id);
+			const on = st.target === s.id;
+			const label = s.title + (c.yes || c.no ? `  ${c.yes}/${c.no}` : "");
+			btn("shape:" + s.id, x, y, bw, bh, label, {
+				on,
+				fill: on ? "rgba(255,224,138,0.32)" : "rgba(16,22,34,0.7)",
+				font: "bold 17px",
+			});
+		});
+
+		if (st.target) {
+			const c = bankCounts(st.target);
+			ctx.textAlign = "left";
+			ctx.textBaseline = "middle";
+			ctx.fillStyle = "#f4f1ea";
+			ctx.font = "20px system-ui, Segoe UI, sans-serif";
+			ctx.fillText("Examples   yes " + c.yes + "   ·   no " + c.no + "   ·   hold still, then poke a button", 40, 336, W - 80);
+			const holdingYes = st.hold === "yes";
+			const holdingNo = st.hold === "no";
+			btn("yes", 40, 356, 456, 62, holdingYes ? "HOLDING  THIS IS IT" : "This is it   ✓", {
+				on: holdingYes,
+				fill: holdingYes ? "rgba(61,214,140,0.4)" : "rgba(61,214,140,0.16)",
+				stroke: "rgba(125,255,168,0.75)",
+				color: "#7dffa8",
+				font: "bold 24px",
+			});
+			btn("no", 528, 356, 456, 62, holdingNo ? "HOLDING  NOT THIS" : "Not this   ✕", {
+				on: holdingNo,
+				fill: holdingNo ? "rgba(255,80,90,0.34)" : "rgba(40,16,20,0.55)",
+				stroke: "rgba(255,140,150,0.7)",
+				color: "#ffb3b8",
+				font: "bold 24px",
+			});
+			if (st.hold) {
+				const pct = Math.min(1, (st.holdT || 0) / (st.holdNeed || 0.85));
+				ctx.fillStyle = "rgba(16,14,24,0.8)";
+				ctx.beginPath();
+				rr(40, 430, 944, 16, 8);
+				ctx.fill();
+				ctx.fillStyle = st.hold === "yes" ? "#7dffa8" : "#ff8a94";
+				ctx.beginPath();
+				rr(40, 430, Math.max(10, 944 * pct), 16, 8);
+				ctx.fill();
+			}
+		}
+
+		if (this.message && this.messageT > 0) {
+			ctx.textAlign = "center";
+			ctx.textBaseline = "middle";
+			ctx.fillStyle = "#ffe08a";
+			ctx.font = "bold 22px system-ui, Segoe UI, sans-serif";
+			ctx.fillText(this.message, W / 2, H - 36, W - 80);
+		}
+	}
 	paintXrHud(force = false) {
 		if (!this.xrHudCanvas || !this.xrHudTex) return;
 		const phase = this.phase;
 		const canCont = (phase === "waveClear" || phase === "victory") && this.time >= (this.waveClearReadyAt || 0);
 		const msg = this.message || "";
 		const cal = this.poseCal;
-		const calKey = cal ? `${cal.stage}|${cal.i}|${cal.haveL ? 1 : 0}|${cal.haveR ? 1 : 0}|${Math.ceil(cal.t || 0)}` : "";
+		const calKey = cal
+			? `${cal.stage}|${cal.target || ""}|${cal.hold || ""}|${Math.floor((cal.holdT || 0) * 8)}|${cal.hover || ""}|${this.poseLiveL?.label || ""}|${Math.floor((this.poseLiveL?.conf || 0) * 20)}|${this.poseLiveR?.label || ""}|${Math.floor((this.poseLiveR?.conf || 0) * 20)}`
+			: "";
 		const key = phase + "|" + this.wave + "|" + canCont + "|" + msg + "|" + Math.floor(this.score) + "|" + this.xrActive + "|" + (this.messageT > 0) + "|" + (this.xrIntroBeat || "") + "|" + (this.tutorialStep || "") + "|" + Math.floor((this.tutorialCount || 0) * 10) + "|" + Math.floor((this.waveMeter || 0) * 12) + "|" + (this.waveWaving ? 1 : 0) + "|" + calKey;
 		if (!force && key === this.xrHudLastKey) return;
 		this.xrHudLastKey = key;
@@ -5012,6 +5391,11 @@ export class GloveFightEngine {
 
 		const W = c.width;
 		const H = c.height;
+		if (phase === "calibrate") {
+			this.paintPoseEditorHud(ctx);
+			this.xrHudTex.needsUpdate = true;
+			return;
+		}
 		const pad = 56;
 		const innerW = W - pad * 2;
 		const waveStep = phase === "tutorial" && this.tutorialStep === "wave";
@@ -5172,6 +5556,30 @@ export class GloveFightEngine {
 		}
 		this.xrHudTex.needsUpdate = true;
 	}
+	poseCalHud() {
+		if (this.phase !== "calibrate" || !this.poseCal) return null;
+		const st = this.poseCal;
+		const pack = (live) => (live?.label ? { label: live.label, conf: live.conf || 0, kind: live.kind || "" } : null);
+		const counts = st.target ? bankCounts(st.target) : { yes: 0, no: 0 };
+		return {
+			stage: st.stage === "train" ? "train" : "live",
+			target: st.target || null,
+			title: st.target ? shapeTitle(st.target) : "Shape editor",
+			hint: st.target
+				? ((shapeMeta(st.target)?.hint || "Hold the pose") + " — then save yes / no examples")
+				: "Make a pose and I’ll name it. Pick a shape to train.",
+			liveL: pack(this.poseLiveL),
+			liveR: pack(this.poseLiveR),
+			yes: counts.yes,
+			no: counts.no,
+			hold: st.hold || null,
+			holdPct: st.hold ? Math.min(1, (st.holdT || 0) / (st.holdNeed || 0.85)) : 0,
+			shapes: SHAPE_CATALOG.map((s) => {
+				const c = bankCounts(s.id);
+				return { id: s.id, title: s.title, yes: c.yes, no: c.no };
+			}),
+		};
+	}
 	wrapHudText(ctx, text, maxWidth, maxLines = 5) {
 		const words = String(text || "").split(/\s+/);
 		const lines = [];
@@ -5273,19 +5681,7 @@ export class GloveFightEngine {
 			tutorialNeed: this.tutorialNeed || 0,
 			tutorialWaving: this.phase === "tutorial" && this.tutorialStep === "wave" ? !!this.waveWaving : false,
 			sandboxTools: isGrokSandboxHost(),
-			poseCal: this.phase === "calibrate" && this.poseCal ? {
-				i: this.poseCal.i,
-				total: POSE_CAL_ORDER.length,
-				kind: POSE_CAL_ORDER[Math.min(Math.max(0, this.poseCal.i), POSE_CAL_ORDER.length - 1)],
-				title: POSE_CAL_META[POSE_CAL_ORDER[Math.min(Math.max(0, this.poseCal.i), POSE_CAL_ORDER.length - 1)]].title,
-				prompt: POSE_CAL_META[POSE_CAL_ORDER[Math.min(Math.max(0, this.poseCal.i), POSE_CAL_ORDER.length - 1)]].prompt,
-				stage: this.poseCal.stage,
-				countdown: this.poseCal.stage === "countdown"
-					? (this.countdownT != null ? Math.max(1, Math.ceil(this.countdownT)) : Math.max(1, Math.min(3, Math.ceil(this.poseCal.t))))
-					: null,
-				haveL: !!this.poseCal.haveL,
-				haveR: !!this.poseCal.haveR,
-			} : null,
+			poseCal: this.poseCalHud(),
 		});
 	}
 	beginWave(n) {
@@ -8278,9 +8674,27 @@ export class GloveFightEngine {
 			const fr = this.handCam.poll(performance.now());
 			this.lastTrackFrame = fr;
 			this.cameraHandsCount = fr.hands?.length || 0;
-			const modes = this.handCam.getStableModes?.();
-			if (modes?.L && modes.L !== this.modeL) this.applyHandMode("L", modes.L, false);
-			if (modes?.R && modes.R !== this.modeR) this.applyHandMode("R", modes.R, false);
+			for (const h of fr.hands || []) {
+				const rec = h.landmarks ? recordHandFromLandmarks(h.landmarks) : null;
+				const cls0 = { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl, conf: h.conf };
+				const blended = this.blendClassWithBank(cls0, rec, h.side);
+				if (blended) {
+					h.mode = blended.mode ?? h.mode;
+					h.gesture = blended.gesture ?? h.gesture;
+					h.conf = blended.conf;
+				}
+			}
+			if (this.phase === "calibrate") {
+				for (const h of fr.hands || []) {
+					if (h.mode !== "punch" && h.mode !== "slap" && h.mode !== "poke") continue;
+					if (h.side === "L" && h.mode !== this.modeL) this.applyHandMode("L", h.mode, false);
+					if (h.side === "R" && h.mode !== this.modeR) this.applyHandMode("R", h.mode, false);
+				}
+			} else {
+				const modes = this.handCam.getStableModes?.();
+				if (modes?.L && modes.L !== this.modeL) this.applyHandMode("L", modes.L, false);
+				if (modes?.R && modes.R !== this.modeR) this.applyHandMode("R", modes.R, false);
+			}
 			if (fr.hands?.length >= 2 && this.handGestureL === "heart" && this.handGestureR === "heart" && this.detectTwoHandHeartCam(fr.hands)) {
 				this.heartDetectHold = (this.heartDetectHold || 0) + 0.032;
 				if (this.heartDetectHold > 0.06) {
@@ -8292,8 +8706,8 @@ export class GloveFightEngine {
 			}
 			for (const h of fr.hands || []) {
 				this.cameraGesture = `${h.side}:${h.gesture || h.mode || "?"}${h.click ? "·CLICK" : ""}`;
-				if (h.side === "L") this.xrLiveL = { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl };
-				else this.xrLiveR = { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl };
+				if (h.side === "L") this.xrLiveL = { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl, conf: h.conf };
+				else this.xrLiveR = { mode: h.mode || null, gesture: h.gesture || null, curl: h.curl, conf: h.conf };
 				if (!this.xrActive && this.phase === "tutorial" && this.tutorialStep === "wave") {
 					const prevK = h.side === "L" ? "_camWavePrevL" : "_camWavePrevR";
 					const pos = { x: h.mx || 0, y: h.my || 0, z: h.z || 0 };
@@ -8308,8 +8722,8 @@ export class GloveFightEngine {
 					}
 					this[prevK] = pos;
 				}
-				if (h.click) this.armClickBoost(h.side);
-				if (h.snip) {
+				if (this.phase !== "calibrate" && h.click) this.armClickBoost(h.side);
+				if (this.phase !== "calibrate" && h.snip) {
 					const sp = THREE.MathUtils.clamp(h.snipPower || 0.7, 0.3, 1.4);
 					this.tryAttack(h.side, {
 						forceMode: "poke",
@@ -8457,6 +8871,10 @@ export class GloveFightEngine {
 		}
 		if (this.phase !== "playing" && this.phase !== "tutorial") {
 			if (this.phase === "calibrate") this.tickPoseCal(dt);
+			if (this.xrActive && this.phase !== "playing") {
+				this.xrPrevSelectL = this.xrSelectL;
+				this.xrPrevSelectR = this.xrSelectR;
+			}
 			if (this.xrActive && this.phase === "readying") this.tickXrCountdown(dt);
 			if (!this.xrActive && this.phase !== "paused") {
 				this.yaw -= this.lookX + this.gamepadLookX;
