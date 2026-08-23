@@ -5969,7 +5969,7 @@ export class GloveFightEngine {
 			sub = "Get ready — resetting to the tutorial";
 			foot = this._xrRecaptureEye ? "Matching your height…" : "Back to the tutorial";
 		} else if (phase === "menu") {
-			title = "GLOVE FIGHT";
+			title = "GLOVE FIGHT V 0.2";
 			sub = this.xrActive ? "Tap the button to start" : "Punch to start";
 			foot = this.xrActive ? "We'll lock your height and facing" : "";
 		} else if (countdownLook) {
