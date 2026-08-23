@@ -273,6 +273,8 @@ export class GloveFightEngine {
 	poseLiveR = null;
 	poseLabelL = null;
 	poseLabelR = null;
+	posePokeCursorL = null;
+	posePokeCursorR = null;
 	xrHandSrcL = null;
 	xrHandSrcR = null;
 	xrCalFrame = null;
@@ -1278,23 +1280,20 @@ export class GloveFightEngine {
 			hoverT: 0,
 			clickCd: 0,
 			hudAt: 0,
+			pokeId: null,
 		};
 		this.poseEditBtns = [];
 		this.countdownT = null;
 		this.setPhase("calibrate");
 		this.clearPoseGuides();
-		this.pushMsg("Shape editor — make a pose", 1.6);
+		this.pushMsg("Shape editor — poke the panel", 1.6);
 		if (!this.xrActive && (this.xrHeadset || this.xrModeVr)) {
 			this._calibrateQueued = true;
 			this.enterXR("vr");
 		} else if (!this.xrActive && !this.cameraHands) {
 			void this.enableCameraHands();
 		}
-		this.layoutXrCountdownHud(true);
-		if (this.xrHud) {
-			this.xrHud.position.set(0, 0.04, -0.9);
-			this.xrHud.scale.setScalar(1.52);
-		}
+		this.layoutXrEditorHud();
 		this.paintXrHud(true);
 		this.emitHud();
 	}
@@ -1305,6 +1304,7 @@ export class GloveFightEngine {
 		this.poseEditBtns = [];
 		this.clearPoseGuides();
 		this.clearPoseLiveLabels();
+		this.clearPosePokeCursors();
 		this.layoutXrCountdownHud(false);
 		this.setPhase("menu");
 		this.pushMsg("Shape editor closed", 1.2);
@@ -1469,34 +1469,73 @@ export class GloveFightEngine {
 	}
 
 	hitPoseEditButton() {
+		return this.probePoseEdit()?.poke || null;
+	}
+
+	probePoseEdit() {
 		const mesh = this.xrHudMesh;
 		const btns = this.poseEditBtns || [];
-		if (!mesh || !this.xrHud?.visible || !btns.length) return null;
-		const origin = new THREE.Vector3();
-		const dir = new THREE.Vector3();
-		let got = false;
+		if (!mesh || !this.xrHud?.visible || !btns.length) return { hover: null, poke: null };
+		mesh.updateWorldMatrix(true, false);
+		const pw = mesh.geometry?.parameters?.width || 0.78;
+		const ph = mesh.geometry?.parameters?.height || 0.46;
+		const W = this.xrHudCanvas?.width || 1024;
+		const H = this.xrHudCanvas?.height || 600;
+		const ws = new THREE.Vector3();
+		mesh.getWorldScale(ws);
+		const POKE_FRONT = 0.028;
+		const POKE_THROUGH = -0.03;
+		const HOVER_FRONT = 0.1;
+		let hover = null;
+		let poke = null;
+		let hoverD = 99;
+		let pokeD = 99;
+		this.ensurePosePokeCursors();
 		for (const side of ["R", "L"]) {
 			const tip = this.getIndexTipWorld(side);
-			const wrist = this.getTrackedWristWorld(side)?.pos;
-			if (!tip || !wrist) continue;
-			dir.copy(tip).sub(wrist);
-			if (dir.lengthSq() < 1e-8) continue;
-			dir.normalize();
-			origin.copy(wrist);
-			got = true;
-			break;
+			const cursor = side === "L" ? this.posePokeCursorL : this.posePokeCursorR;
+			if (!tip) {
+				if (cursor) cursor.visible = false;
+				continue;
+			}
+			const local = mesh.worldToLocal(tip.clone());
+			const depth = local.z * (ws.z || 1);
+			const onPad = Math.abs(local.x) <= pw / 2 + 0.02 && Math.abs(local.y) <= ph / 2 + 0.02;
+			if (cursor) {
+				const near = onPad && depth < 0.14 && depth > -0.05;
+				cursor.visible = !!near;
+				if (near) {
+					cursor.position.copy(tip);
+					const pressing = depth <= POKE_FRONT && depth >= POKE_THROUGH;
+					cursor.scale.setScalar(pressing ? 1.55 : 1);
+					if (cursor.material) {
+						cursor.material.color.setHex(pressing ? 0x7dffa8 : 0xffe08a);
+						cursor.material.opacity = pressing ? 1 : 0.85;
+					}
+				}
+			}
+			if (!onPad || depth > HOVER_FRONT || depth < POKE_THROUGH) continue;
+			const x = (local.x / pw + 0.5) * W;
+			const y = (1 - (local.y / ph + 0.5)) * H;
+			let id = null;
+			for (const b of btns) {
+				if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+					id = b.id;
+					break;
+				}
+			}
+			if (!id) continue;
+			const ad = Math.abs(depth);
+			if (ad < hoverD) {
+				hoverD = ad;
+				hover = id;
+			}
+			if (depth <= POKE_FRONT && depth >= POKE_THROUGH && ad < pokeD) {
+				pokeD = ad;
+				poke = id;
+			}
 		}
-		if (!got) return null;
-		const ray = new THREE.Raycaster(origin, dir, 0.02, 2.4);
-		const hits = ray.intersectObject(mesh, false);
-		if (!hits.length || !hits[0].uv) return null;
-		const uv = hits[0].uv;
-		const x = uv.x * (this.xrHudCanvas?.width || 1024);
-		const y = (1 - uv.y) * (this.xrHudCanvas?.height || 600);
-		for (const b of btns) {
-			if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id;
-		}
-		return null;
+		return { hover, poke };
 	}
 
 	getIndexTipWorld(side) {
@@ -1514,31 +1553,77 @@ export class GloveFightEngine {
 				}
 			}
 		}
+		const want = side === "L" ? "left" : "right";
+		for (const i of [0, 1]) {
+			const h = this.xrSkinnedHands?.[i];
+			if (!h?.joints) continue;
+			if (h.userData.handedness && h.userData.handedness !== want) continue;
+			const j = h.joints["index-finger-tip"] || h.joints["index-finger-phalanx-distal"];
+			if (!j) continue;
+			const p = new THREE.Vector3();
+			j.getWorldPosition(p);
+			return p;
+		}
 		return null;
+	}
+
+	ensurePosePokeCursors() {
+		if (this.posePokeCursorL) return;
+		const make = (hex) => {
+			const m = new THREE.Mesh(
+				new THREE.SphereGeometry(0.009, 14, 14),
+				new THREE.MeshBasicMaterial({
+					color: hex,
+					depthTest: false,
+					transparent: true,
+					opacity: 0.9,
+					toneMapped: false,
+				}),
+			);
+			m.renderOrder = 32;
+			m.visible = false;
+			this.scene.add(m);
+			return m;
+		};
+		this.posePokeCursorL = make(0xffe08a);
+		this.posePokeCursorR = make(0xffe08a);
+	}
+
+	clearPosePokeCursors() {
+		if (this.posePokeCursorL) this.posePokeCursorL.visible = false;
+		if (this.posePokeCursorR) this.posePokeCursorR.visible = false;
 	}
 
 	tickPoseCal(dt) {
 		if (this.phase !== "calibrate" || !this.poseCal) return;
+		this.layoutXrEditorHud();
 		this.refreshPoseLive();
 		this.updatePoseGuides();
-		this.updatePoseLiveLabels();
 		const st = this.poseCal;
 		st.clickCd = Math.max(0, (st.clickCd || 0) - dt);
 
 		if (this.xrActive) {
-			const hit = this.hitPoseEditButton();
-			if (hit === st.hover) st.hoverT = (st.hoverT || 0) + dt;
-			else {
-				st.hover = hit;
-				st.hoverT = 0;
+			const probe = this.probePoseEdit();
+			if (st.hover !== probe.hover) {
+				st.hover = probe.hover;
+				this.paintXrHud(true);
+			} else {
+				st.hover = probe.hover;
 			}
-			const just = (this.xrSelectR && !this.xrPrevSelectR) || (this.xrSelectL && !this.xrPrevSelectL);
-			if (hit && st.clickCd <= 0 && (st.hoverT > 0.38 || just)) {
-				st.clickCd = 0.55;
-				st.hoverT = 0;
-				this.handlePoseEditAction(hit);
+			if (probe.poke) {
+				if (!st.pokeId && st.clickCd <= 0) {
+					st.pokeId = probe.poke;
+					st.clickCd = 0.4;
+					this.audio.click?.();
+					this.handlePoseEditAction(probe.poke);
+				}
+			} else {
+				st.pokeId = null;
 			}
+		} else {
+			this.clearPosePokeCursors();
 		}
+		this.updatePoseLiveLabels();
 
 		if (st.hold) {
 			st.holdT = (st.holdT || 0) + dt;
@@ -1733,6 +1818,13 @@ export class GloveFightEngine {
 			this.xrHud.position.set(0, 0.22, -1.2);
 			this.xrHud.scale.setScalar(1);
 		}
+	}
+
+	layoutXrEditorHud() {
+		if (!this.xrHud) return;
+		// Arm's reach, a little below eye-line so posing in the middle doesn't mash buttons.
+		this.xrHud.position.set(0, -0.15, -0.34);
+		this.xrHud.scale.setScalar(0.54);
 	}
 
 	tickXrCountdown(dt) {
@@ -2439,11 +2531,7 @@ export class GloveFightEngine {
 			for (const g of this.xrGripModels || []) if (g) g.visible = false;
 			if (this.phase === "calibrate" || this._calibrateQueued) {
 				this._calibrateQueued = false;
-				this.layoutXrCountdownHud(true);
-				if (this.xrHud) {
-					this.xrHud.position.set(0, 0.04, -0.9);
-					this.xrHud.scale.setScalar(1.52);
-				}
+				this.layoutXrEditorHud();
 				this.paintXrHud(true);
 			} else if (this.phase === "menu" || this.phase === "gameover") this.startGame();
 			else if (this.phase === "victory" || this.phase === "waveClear") this.continueFromWaveClear();
@@ -5180,6 +5268,11 @@ export class GloveFightEngine {
 				if (lab) lab.mesh.visible = false;
 				continue;
 			}
+			const cursor = side === "L" ? this.posePokeCursorL : this.posePokeCursorR;
+			if (cursor?.visible) {
+				lab.mesh.visible = false;
+				continue;
+			}
 			const ctx = lab.canvas.getContext("2d");
 			if (!ctx) continue;
 			ctx.clearRect(0, 0, 512, 128);
@@ -5253,8 +5346,8 @@ export class GloveFightEngine {
 		ctx.font = "20px system-ui, Segoe UI, sans-serif";
 		ctx.textAlign = "left";
 		const hint = st.target
-			? ((shapeMeta(st.target)?.hint || "Hold the pose") + "  ·  then This is it or Not this")
-			: "Make a pose — I'll name it. Pick a shape to add yes / no examples.";
+			? ((shapeMeta(st.target)?.hint || "Hold the pose") + "  ·  poke This is it or Not this")
+			: "Make a pose — I'll name it. Poke a shape with your fingertip to train it.";
 		ctx.fillText(hint, 40, 84, W - 80);
 
 		const drawLive = (side, live, x) => {
