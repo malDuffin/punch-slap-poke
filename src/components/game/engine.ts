@@ -3888,23 +3888,44 @@ export class GloveFightEngine {
 			const maxD = ds.length ? Math.max(...ds) : 99;
 			const minD = ds.length ? Math.min(...ds) : 0;
 			const bunched = maxD - minD < palm * 0.42;
+			const scissorSilhouette =
+				indexTipD > palm * 1.28
+				&& middleTipD > palm * 1.28
+				&& indexTipD > (ringTipD || 0) * 1.10
+				&& middleTipD > (pinkyTipD || 0) * 1.08;
 			if (
 				bunched
 				&& curledN >= 3
 				&& earlyAvg < palm * 1.50
 				&& indexTipD < palm * 1.55
+				&& !scissorSilhouette
 			) {
 				return { mode: "punch", gesture: "punch", curl: 0 };
 			}
 		}
 
-		// Scissors: ignore thumb. First two fingers out, last two in.
+		// Scissors: ignore thumb. Index + middle out; ring + pinky curled
+		// (full, half, or anything in between — just not stretched straight).
 		{
+			const ringPipE = joint("ring-finger-phalanx-proximal");
+			const pinkyPipE = joint("pinky-finger-phalanx-proximal");
+			const ringMcpE = joint("ring-finger-metacarpal") || ringPipE;
+			const pinkyMcpE = joint("pinky-finger-metacarpal") || pinkyPipE;
+			const outerIn = (tip, pip, mcp, tipD) => {
+				if (!tip) return true;
+				if (tipD < palm * 1.54) return true;
+				if (pip && mcp) {
+					const cos = bendCos(tip, pip, mcp);
+					if (cos > -0.42) return true;
+				}
+				if (pip && tipD < dist(wrist, pip) * 1.16) return true;
+				return false;
+			};
 			const indexOut = indexTipD > palm * 1.28 && (!indexPip || indexTipD > dist(wrist, indexPip) * 1.02);
 			const middleOut = !!(middleTip && middleTipD > palm * 1.28 && (!middlePip || middleTipD > dist(wrist, middlePip) * 1.02));
-			const ringIn = !ringTip || ringTipD < palm * 1.38;
-			const pinkyIn = !pinkyTip || pinkyTipD < palm * 1.38;
-			const bladesLonger = (!ringTip || indexTipD > ringTipD * 1.10) && (!pinkyTip || !middleTip || middleTipD > pinkyTipD * 1.08);
+			const ringIn = outerIn(ringTip, ringPipE, ringMcpE, ringTipD);
+			const pinkyIn = outerIn(pinkyTip, pinkyPipE, pinkyMcpE, pinkyTipD);
+			const bladesLonger = (!ringTip || indexTipD > ringTipD * 1.08) && (!pinkyTip || !middleTip || middleTipD > pinkyTipD * 1.06);
 			if (indexOut && middleOut && ringIn && pinkyIn && bladesLonger) {
 				return { mode: "poke", gesture: "poke", curl: 2 };
 			}
@@ -3957,6 +3978,16 @@ export class GloveFightEngine {
 			const tipD = dist(wrist, tip);
 			const pipD = pip ? dist(wrist, pip) : palm * 0.55;
 			return cos > -0.22 || tipD < pipD * 1.14;
+		};
+		// Outer scissors fingers: full curl, half curl, or anything in between. Thumb ignored.
+		const fingerIn = (tip, pip, mcp) => {
+			if (!tip) return true;
+			const mcpP = mcp || wrist;
+			const pipP = pip || mcpP;
+			const cos = pip ? bendCos(tip, pipP, mcpP) : 1;
+			const tipD = dist(wrist, tip);
+			const pipD = pip ? dist(wrist, pip) : palm * 0.55;
+			return cos > -0.42 || tipD < palm * 1.54 || tipD < pipD * 1.16;
 		};
 		// Scissor blades: extended, even if abducted / slightly curved.
 		const fingerBlade = (tip, pip, mcp) => {
@@ -4027,11 +4058,13 @@ export class GloveFightEngine {
 			return { mode: "punch", gesture: "punch", curl: n };
 		}
 
-		// Scissors: ignore thumb. Index + middle OUT, ring + pinky IN.
+		// Scissors: ignore thumb. Index + middle OUT, ring + pinky curled (half through full).
 		{
 			const indexBlade = fingerBlade(indexTip, indexPip, indexMcpJ);
 			const middleBlade = fingerBlade(middleTip, middlePip, middleMcp);
-			if (indexBlade && middleBlade && ringTucked && pinkyTucked) {
+			const ringIn = fingerIn(ringTip, ringPip, ringMcp);
+			const pinkyIn = fingerIn(pinkyTip, pinkyPip, pinkyMcp);
+			if (indexBlade && middleBlade && ringIn && pinkyIn) {
 				const dx = indexTip.x - wrist.x;
 				const dy = indexTip.y - wrist.y;
 				const dz = indexTip.z - wrist.z;
@@ -4056,7 +4089,7 @@ export class GloveFightEngine {
 			return { mode: "slap", gesture: "slap", curl: n };
 		}
 		if (openCount >= 3) return { mode: "slap", gesture: "slap", curl: n };
-		const scissorsLike = indexUp && middleUp && ringTucked && pinkyTucked;
+		const scissorsLike = indexUp && middleUp && fingerIn(ringTip, ringPip, ringMcp) && fingerIn(pinkyTip, pinkyPip, pinkyMcp);
 		if (middleUp && !indexUp && !ringUp && !pinkyUp) {
 			return { mode: null, gesture: "birdie", curl: n };
 		}

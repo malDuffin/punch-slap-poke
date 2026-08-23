@@ -291,13 +291,20 @@ function classifyRps(lm: NormalizedLandmark[]): {
     }
   }
 
-  // Scissors: ignore thumb. Index + middle OUT, ring + pinky IN.
+  // Scissors: ignore thumb. Index + middle OUT; ring + pinky curled
+  // (full, half, or anything in between — just not stretched straight).
   {
     const indexOut = index || fingerBlade(lm, 8, 6, 5);
     const middleOut = middle || fingerBlade(lm, 12, 10, 9);
-    const ringIn = !ring && !ringOpen;
-    const pinkyIn = !pinky && !pinkyOpen;
-    if (indexOut && middleOut && ringIn && pinkyIn) {
+    const ringIn = !ringOpen;
+    const pinkyIn = !pinkyOpen;
+    const midTip = lm[12]!;
+    const ringTipLm = lm[16]!;
+    const pinkyTipLm = lm[20]!;
+    const bladesLonger =
+      dist(wristLm, indexTip) > dist(wristLm, ringTipLm) * 1.06
+      && dist(wristLm, midTip) > dist(wristLm, pinkyTipLm) * 1.04;
+    if (indexOut && middleOut && ringIn && pinkyIn && bladesLonger) {
       const up = wristLm.y - indexTip.y;
       const side = Math.abs(indexTip.x - wristLm.x);
       if (up > 0.07 && up > side * 1.25) {
@@ -363,11 +370,11 @@ function classifyRps(lm: NormalizedLandmark[]): {
     }
   }
 
-  // Scissors: ignore thumb. Index + middle OUT, ring + pinky IN.
+  // Scissors: ignore thumb. Index + middle OUT; ring + pinky curled (half through full).
   {
     const indexS = fingerBlade(lm, 8, 6, 5);
     const middleS = fingerBlade(lm, 12, 10, 9);
-    if (indexS && middleS && !ring && !pinky && !ringOpen && !pinkyOpen) {
+    if (indexS && middleS && !ringOpen && !pinkyOpen) {
       const up = wristLm.y - indexTip.y;
       const side = Math.abs(indexTip.x - wristLm.x);
       if (up > 0.07 && up > side * 1.25) {
@@ -383,7 +390,7 @@ function classifyRps(lm: NormalizedLandmark[]): {
   }
 
   // Scissors already handled with a blade test above.
-  if (index && middle && !ring && !pinky) {
+  if (index && middle && !ringOpen && !pinkyOpen) {
     const indexS = fingerBlade(lm, 8, 6, 5);
     const middleS = fingerBlade(lm, 12, 10, 9);
     if (indexS && middleS) {
@@ -397,7 +404,7 @@ function classifyRps(lm: NormalizedLandmark[]): {
       return { gesture: "poke", mode: "poke", confidence: 0.92, label: "scissors" };
     }
   }
-  const scissorsLike = (index || fingerBlade(lm, 8, 6, 5)) && (middle || fingerBlade(lm, 12, 10, 9)) && !ring && !pinky;
+  const scissorsLike = (index || fingerBlade(lm, 8, 6, 5)) && (middle || fingerBlade(lm, 12, 10, 9)) && !ringOpen && !pinkyOpen;
   // Birdie: middle finger only
   if (middle && !index && !ring && !pinky) {
     return { gesture: "birdie", mode: null, confidence: 0.9, label: "birdie" };

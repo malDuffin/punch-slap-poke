@@ -7,7 +7,7 @@ export type PoseCalKind = (typeof POSE_CAL_ORDER)[number];
 export const POSE_CAL_META: Record<PoseCalKind, { title: string; prompt: string }> = {
   punch: { title: "Rock", prompt: "Make a fist with both hands" },
   slap: { title: "Paper", prompt: "Open both hands — four fingers straight" },
-  poke: { title: "Scissors", prompt: "Index and middle out, ring and pinky in" },
+  poke: { title: "Scissors", prompt: "Index and middle out — ring and pinky curled (half or full, thumb ignored)" },
   heart: { title: "Half-heart", prompt: "C with thumb and a curled index — other fingers ignored" },
 };
 
@@ -236,7 +236,7 @@ export const SHAPE_CATALOG: {
 }[] = [
   { id: "punch", title: "Rock", hint: "Closed fist", combat: "punch" },
   { id: "slap", title: "Paper", hint: "Open palm — four fingers", combat: "slap" },
-  { id: "poke", title: "Scissors", hint: "Index + middle out, ring + pinky in", combat: "poke" },
+  { id: "poke", title: "Scissors", hint: "Index + middle out; ring + pinky curled (thumb ignored)", combat: "poke" },
   { id: "heart", title: "Half-heart", hint: "Thumb + curled index C", social: "heart" },
   { id: "thumbs", title: "Thumbs up", hint: "Thumb out of a fist", social: "thumbs" },
   { id: "thumbsDown", title: "Thumbs down", hint: "Thumb pointing down", social: "thumbsDown" },
