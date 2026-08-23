@@ -353,6 +353,17 @@ export class GloveFightEngine {
 	_xrRecaptureEye = false;
 	_xrRecaptureWait = 0;
 	_xrLastFrameAt = 0;
+	xrHeadsetOff = false;
+	xrResumeT = 0;
+	_xrOffAccum = 0;
+	_xrOnAccum = 0;
+	_xrHeadStillT = 0;
+	_xrHeadX = 0;
+	_xrHeadY = 0;
+	_xrHeadZ = 0;
+	_xrHeadQx = 0;
+	_xrHeadQy = 0;
+	_xrHeadQz = 0;
 	xrUsingHands = false;
 	xrHandScale = 0.95;
 	xrWristPosL = new THREE.Vector3();
@@ -606,6 +617,7 @@ export class GloveFightEngine {
 		if (document.hidden && this.phase === "playing" && !this.xrActive) this.setPhase("paused");
 		if (document.hidden) this.keys.clear();
 		if (!document.hidden) this.audio.unlock();
+		if (this.xrActive && document.hidden) this.noteHeadsetOff("document");
 	};
 	onXrVisibilityChange = () => {
 		const s = this.xrSession;
@@ -2529,6 +2541,11 @@ export class GloveFightEngine {
 			this._xrRecaptureEye = false;
 			this._xrRecaptureWait = 0;
 			this._xrLastFrameAt = 0;
+			this.xrHeadsetOff = false;
+			this.xrResumeT = 0;
+			this._xrOffAccum = 0;
+			this._xrOnAccum = 0;
+			this._xrHeadStillT = 0;
 
 			this.leftGlove.visible = false;
 			this.rightGlove.visible = false;
@@ -2779,6 +2796,11 @@ export class GloveFightEngine {
 		this._xrLastFrameAt = 0;
 		this.xrEyeLift = 0;
 		this._xrVis = "visible";
+		this.xrHeadsetOff = false;
+		this.xrResumeT = 0;
+		this._xrOffAccum = 0;
+		this._xrOnAccum = 0;
+		this._xrHeadStillT = 0;
 		this.xrVendor = null;
 		this.xrProfiles = [];
 		if (this._xrProfileUnsub) {
@@ -2811,27 +2833,21 @@ export class GloveFightEngine {
 			this.setPhase("menu");
 		}
 	}
-	/** Headset doff/don. `hidden` → `visible` after ≥1.2s restarts the tutorial for whoever just put it on. Ignores `visible-blurred` (system UI). */
+	/** Headset doff/don. Quest often stays `visible` / `visible-blurred` and keeps RAF; we poll several signals. */
 	handleXrVisibility(state) {
 		const next = String(state || "visible");
 		this._xrVis = next;
-		if (next === "hidden") {
-			if (!this.xrWasHidden) {
-				this.xrWasHidden = true;
-				this.xrHiddenAt = performance.now();
-			}
-			return;
-		}
-		if (next === "visible-blurred") return;
-		if (this.xrWasHidden) {
-			const held = performance.now() - (this.xrHiddenAt || 0);
-			this.xrWasHidden = false;
-			if (held >= 1200 && this.xrActive) this.softResetOnHeadsetDon("headset");
-		}
+		if (next === "hidden") this.noteHeadsetOff("hidden");
 	}
-	/** Stay in the XR session. New wearer: recapture height, wipe the run, start the tutorial. */
-	softResetOnHeadsetDon(reason) {
-		if (!this.xrActive) return;
+	noteHeadsetOff(reason, silent = false) {
+		if (!this.xrActive || this.xrEntering) return;
+		if (this.xrHeadsetOff) return;
+		this.xrHeadsetOff = true;
+		this.xrWasHidden = true;
+		this.xrHiddenAt = performance.now();
+		this._xrOffAccum = 0;
+		this._xrOnAccum = 0;
+		this.xrResumeT = 0;
 		if (this.poseCal) {
 			this.poseCal = null;
 			this.countdownT = null;
@@ -2840,12 +2856,131 @@ export class GloveFightEngine {
 			this.clearPoseLiveLabels();
 			this.clearPosePokeCursors();
 		}
+		if (this.phase === "playing" || this.phase === "tutorial" || this.phase === "readying") {
+			this.setPhase("menu");
+		}
+		if (!silent) {
+			try { this.audio.unlock(); this.audio.headsetOff(); } catch { /* */ }
+		}
+		console.info("[xr] headset off", reason || "");
+	}
+	noteHeadsetOn(reason) {
+		if (!this.xrActive) return;
+		if (!this.xrHeadsetOff) return;
+		if (this.xrResumeT > 0) {
+			this.xrHeadsetOff = false;
+			return;
+		}
+		this.xrHeadsetOff = false;
+		this.xrWasHidden = false;
+		this._xrOffAccum = 0;
+		this._xrOnAccum = 0;
+		try { this.audio.unlock(); this.audio.headsetOn(); } catch { /* */ }
+		this.beginHeadsetResume(reason);
+	}
+	/** Stay in the XR session. Show a welcome-back panel, recapture height, then restart the tutorial. */
+	beginHeadsetResume(reason) {
+		if (!this.xrActive) return;
 		this.xrEyeLift = 0;
 		if (this.playerRig) this.playerRig.position.y = 0;
 		this._xrRecaptureEye = true;
 		this._xrRecaptureWait = 0.25;
-		this.startGame();
-		console.info("[xr] soft reset to tutorial", reason || "");
+		this.xrResumeT = 2.6;
+		this.setPhase("menu");
+		this.layoutXrCountdownHud(true);
+		this.paintXrHud(true);
+		this.emitHud();
+		console.info("[xr] headset on — resume panel", reason || "");
+	}
+	tickXrHeadsetPresence(dt) {
+		if (!this.xrActive || this.xrEntering) return;
+		if (this.xrResumeT > 0) {
+			this.xrResumeT -= dt;
+			this.paintXrHud(false);
+			if (this.xrResumeT <= 0) {
+				this.xrResumeT = 0;
+				this.startGame();
+			}
+			return;
+		}
+		if (this.xrPresentGrace > 1.15) return;
+		const session = this.xrSession;
+		const vis = session?.visibilityState || this._xrVis || "visible";
+		if (vis && vis !== this._xrVis) this.handleXrVisibility(vis);
+		const presenting = !!this.renderer?.xr?.isPresenting;
+		const docHidden = typeof document !== "undefined" && document.hidden;
+
+		let poseOk = false;
+		let emulated = false;
+		try {
+			const frame = typeof this.renderer.xr.getFrame === "function" ? this.renderer.xr.getFrame() : null;
+			const ref = typeof this.renderer.xr.getReferenceSpace === "function" ? this.renderer.xr.getReferenceSpace() : null;
+			if (frame && ref && typeof frame.getViewerPose === "function") {
+				const pose = frame.getViewerPose(ref);
+				if (pose) {
+					poseOk = true;
+					emulated = !!pose.emulatedPosition;
+				}
+			}
+		} catch { /* */ }
+		if (!poseOk && this.camera && this.playerRig && this.camera.parent === this.playerRig) {
+			poseOk = Number.isFinite(this.camera.position.y);
+		}
+
+		const hands = !!(this.xrWristValidL || this.xrWristValidR);
+		const p = this.camera.position;
+		const q = this.camera.quaternion;
+		const dPos = Math.hypot(p.x - this._xrHeadX, p.y - this._xrHeadY, p.z - this._xrHeadZ);
+		const dQuat = Math.abs(q.x - (this._xrHeadQx || 0)) + Math.abs(q.y - (this._xrHeadQy || 0)) + Math.abs(q.z - (this._xrHeadQz || 0));
+		this._xrHeadX = p.x;
+		this._xrHeadY = p.y;
+		this._xrHeadZ = p.z;
+		this._xrHeadQx = q.x;
+		this._xrHeadQy = q.y;
+		this._xrHeadQz = q.z;
+		if (dPos > 0.008 || dQuat > 0.012) this._xrHeadStillT = 0;
+		else this._xrHeadStillT += dt;
+		const still = this._xrHeadStillT > 0.5;
+
+		const tableStill = still && !hands && this._xrHeadStillT > 1.05;
+		const offNow =
+			vis === "hidden"
+			|| docHidden
+			|| (this.xrPresentGrace <= 0 && !presenting)
+			|| (emulated && (still || !hands))
+			|| (!poseOk && this.xrPresentGrace <= 0 && still)
+			|| (vis === "visible-blurred" && (still || !hands))
+			|| tableStill;
+
+		if (offNow) {
+			this._xrOffAccum += dt;
+			this._xrOnAccum = 0;
+			const need = (vis === "hidden" || docHidden) ? 0.06
+				: !presenting ? 0.2
+				: emulated || !poseOk ? 0.35
+				: 0.4;
+			if (!this.xrHeadsetOff && this._xrOffAccum >= need) {
+				const why = vis === "hidden" ? "hidden"
+					: docHidden ? "document"
+					: !presenting ? "not-presenting"
+					: emulated ? "emulated"
+					: !poseOk ? "no-pose"
+					: tableStill ? "still"
+					: "blurred";
+				this.noteHeadsetOff(why);
+			}
+		} else if (vis === "visible" && presenting && poseOk) {
+			this._xrOnAccum += dt;
+			this._xrOffAccum = Math.max(0, this._xrOffAccum - dt * 2);
+			if (this.xrHeadsetOff && this._xrOnAccum >= 0.16) this.noteHeadsetOn("visible");
+		} else {
+			this._xrOffAccum = Math.max(0, this._xrOffAccum - dt * 0.4);
+			this._xrOnAccum = 0;
+		}
+	}
+	softResetOnHeadsetDon(reason) {
+		if (!this.xrHeadsetOff) this.noteHeadsetOff(reason || "reset", true);
+		this.noteHeadsetOn(reason || "reset");
 	}
 	readXrViewerY() {
 		try {
@@ -5578,7 +5713,7 @@ export class GloveFightEngine {
 		const calKey = cal
 			? `${cal.stage}|${cal.target || ""}|${cal.hold || ""}|${Math.floor((cal.holdT || 0) * 8)}|${cal.hover || ""}|${this.poseLiveL?.label || ""}|${Math.floor((this.poseLiveL?.conf || 0) * 20)}|${this.poseLiveR?.label || ""}|${Math.floor((this.poseLiveR?.conf || 0) * 20)}`
 			: "";
-		const key = phase + "|" + this.wave + "|" + canCont + "|" + msg + "|" + Math.floor(this.score) + "|" + this.xrActive + "|" + (this.messageT > 0) + "|" + (this.xrIntroBeat || "") + "|" + (this.tutorialStep || "") + "|" + Math.floor((this.tutorialCount || 0) * 10) + "|" + Math.floor((this.waveMeter || 0) * 12) + "|" + (this.waveWaving ? 1 : 0) + "|" + calKey;
+		const key = phase + "|" + this.wave + "|" + canCont + "|" + msg + "|" + Math.floor(this.score) + "|" + this.xrActive + "|" + (this.messageT > 0) + "|" + (this.xrIntroBeat || "") + "|" + (this.tutorialStep || "") + "|" + Math.floor((this.tutorialCount || 0) * 10) + "|" + Math.floor((this.waveMeter || 0) * 12) + "|" + (this.waveWaving ? 1 : 0) + "|" + calKey + "|" + Math.ceil((this.xrResumeT || 0) * 3) + "|" + (this.xrHeadsetOff ? 1 : 0);
 		if (!force && key === this.xrHudLastKey) return;
 		this.xrHudLastKey = key;
 		const c = this.xrHudCanvas;
@@ -5595,6 +5730,7 @@ export class GloveFightEngine {
 			phase === "readying" ||
 			phase === "tutorial" ||
 			phase === "calibrate" ||
+			(this.xrResumeT || 0) > 0 ||
 			(!!msg && this.messageT > 0);
 		if (this.xrHud) this.xrHud.visible = !!(this.xrActive && showPanel);
 		if (!showPanel) {
@@ -5642,6 +5778,10 @@ export class GloveFightEngine {
 			title = "STILL STANDING";
 			sub = "Punch to keep going";
 			foot = "Score " + Math.floor(this.score).toLocaleString();
+		} else if ((this.xrResumeT || 0) > 0) {
+			title = "HEADSET ON";
+			sub = "Get ready — resetting to the tutorial";
+			foot = this._xrRecaptureEye ? "Matching your height…" : "Back to the tutorial";
 		} else if (phase === "menu") {
 			title = "GLOVE FIGHT";
 			sub = "Punch to start";
@@ -7657,6 +7797,7 @@ export class GloveFightEngine {
 		if (this.walkLeverGrabSide === hand) return;
 		if (this.phase === "paused") return;
 		if (this.phase === "calibrate") return;
+		if ((this.xrResumeT || 0) > 0 || this.xrHeadsetOff) return;
 		if (this.phase === "menu" && this.xrActive) {
 			this.startGame();
 			return;
@@ -8768,7 +8909,7 @@ export class GloveFightEngine {
 		let dt = this.clock.getDelta();
 		if (this.xrActive) {
 			const now = performance.now();
-			if (this._xrLastFrameAt > 0 && this.xrPresentGrace <= 0 && !this.xrEntering && (now - this._xrLastFrameAt) > 2000) {
+			if (this._xrLastFrameAt > 0 && this.xrPresentGrace <= 0 && !this.xrEntering && (now - this._xrLastFrameAt) > 1200) {
 				this.softResetOnHeadsetDon("raf-gap");
 			}
 			this._xrLastFrameAt = now;
@@ -8859,8 +9000,6 @@ export class GloveFightEngine {
 		}
 		// WebXR hands / thrust / exclusive mode mesh every frame while presenting
 		if (this.xrActive) {
-			const vis = this.xrSession?.visibilityState;
-			if (vis && vis !== this._xrVis) this.handleXrVisibility(vis);
 			if (this._xrRecaptureEye) {
 				this._xrRecaptureWait -= dt;
 				if (this._xrRecaptureWait <= 0) {
@@ -8875,6 +9014,7 @@ export class GloveFightEngine {
 				}
 			}
 			this.updateXRInput(dt);
+			this.tickXrHeadsetPresence(dt);
 			if (this.phase === "playing") {
 				this.xrPrevSelectL = this.xrSelectL;
 				this.xrPrevSelectR = this.xrSelectR;

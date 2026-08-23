@@ -419,6 +419,20 @@ export class GameAudio {
     this.tone(200, 0.08, "sine", 0.06, 300);
   }
 
+  /** Headset taken off — descending cue, audible from the speakers as it lifts. */
+  headsetOff() {
+    this.tone(360, 0.18, "triangle", 0.18, -220);
+    this.tone(180, 0.28, "sine", 0.16, -90, 0.07);
+    this.noise(0.2, 0.1, 420);
+  }
+
+  /** Headset put back on — rising chime before the tutorial restart. */
+  headsetOn() {
+    this.tone(392, 0.1, "sine", 0.13, 50);
+    this.tone(523, 0.14, "triangle", 0.15, 80, 0.07);
+    this.tone(784, 0.22, "sine", 0.12, 40, 0.15);
+  }
+
   grenadePin() {
     this.tone(880, 0.04, "square", 0.06, -200);
     this.noise(0.05, 0.08, 2200);
