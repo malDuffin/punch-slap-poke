@@ -933,7 +933,7 @@ export function GloveFight() {
                   First-person beat-em-up
                 </p>
                 <h1 className="mt-1 font-display text-4xl font-semibold tracking-tight">
-                  Glove Fight V 0.2
+                  Glove Fight v0.2
                 </h1>
                 {showXrLaunch && (
                   <div className="mt-4 flex flex-col gap-2">
