@@ -99,6 +99,8 @@ import {
 
 const MAX_WAVES = 999; // endless prototype — UI still shows "loop" milestones
 const LOOP_LEN = 8; // champion banner every N waves, then harder
+/** XR play-space eye height (meters). Half of the old 1.55 desktop eye. */
+const XR_DESIGN_EYE = 0.775;
 const TUTORIAL_ORDER = ["wave", "punch", "slap", "poke", "heart", "enter", "countdown"];
 const TUTORIAL_SCRIPT = {
 	wave: {
@@ -349,6 +351,8 @@ export class GloveFightEngine {
 	xrWasHidden = false;
 	xrHiddenAt = 0;
 	xrEyeLift = 0;
+	xrRefSpace = "local";
+	xrUserEyeY = 0;
 	_xrVis = "visible";
 	_xrRecaptureEye = false;
 	_xrRecaptureWait = 0;
@@ -2493,6 +2497,7 @@ export class GloveFightEngine {
 			// Last change dropped optional local-floor, so Quest died here.
 			const spaceType = await pickXrReferenceSpace(session);
 			try { this.renderer.xr.setReferenceSpaceType(spaceType); } catch { /* */ }
+			this.xrRefSpace = spaceType;
 			console.info("[xr] reference space", spaceType);
 			this.renderer.setAnimationLoop(() => this.frame());
 			try {
@@ -2502,6 +2507,7 @@ export class GloveFightEngine {
 				if (/reference space/i.test(String(bindErr && bindErr.message))) {
 					console.warn("[xr] setSession retry with local", bindErr && bindErr.message);
 					try { this.renderer.xr.setReferenceSpaceType("local"); } catch { /* */ }
+					this.xrRefSpace = "local";
 					await this.renderer.xr.setSession(session);
 				} else {
 					throw bindErr;
@@ -2538,8 +2544,8 @@ export class GloveFightEngine {
 			this._xrVis = session.visibilityState || "visible";
 			this.xrWasHidden = false;
 			this.xrHiddenAt = 0;
-			this._xrRecaptureEye = false;
-			this._xrRecaptureWait = 0;
+			this._xrRecaptureEye = true;
+			this._xrRecaptureWait = 0.35;
 			this._xrLastFrameAt = 0;
 			this.xrHeadsetOff = false;
 			this.xrResumeT = 0;
@@ -2795,6 +2801,7 @@ export class GloveFightEngine {
 		this._xrRecaptureWait = 0;
 		this._xrLastFrameAt = 0;
 		this.xrEyeLift = 0;
+		this.xrUserEyeY = 0;
 		this._xrVis = "visible";
 		this.xrHeadsetOff = false;
 		this.xrResumeT = 0;
@@ -3000,7 +3007,8 @@ export class GloveFightEngine {
 	}
 	applyXrEyeHeight(viewerY) {
 		const y = THREE.MathUtils.clamp(viewerY, -0.4, 2.5);
-		this.xrEyeLift = 1.55 - y;
+		this.xrUserEyeY = y;
+		this.xrEyeLift = XR_DESIGN_EYE - y;
 		if (this.playerRig) this.playerRig.position.y = this.xrEyeLift;
 	}
 	setForceXr(on) {
@@ -6215,6 +6223,7 @@ export class GloveFightEngine {
 		}
 		const group = new THREE.Group();
 		group.name = "remote_" + id;
+		group.scale.setScalar(0.5);
 		const body = new THREE.Mesh(
 			new THREE.CapsuleGeometry(0.22, 0.9, 4, 8),
 			new THREE.MeshStandardMaterial({ color: 0x3a3a48, roughness: 0.55, metalness: 0.15 }),
