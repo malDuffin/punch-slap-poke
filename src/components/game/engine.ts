@@ -2811,7 +2811,7 @@ export class GloveFightEngine {
 			this.setPhase("menu");
 		}
 	}
-	/** Headset doff/don. `hidden` → `visible` after ≥1.2s soft-resets to the XR menu. Ignores `visible-blurred` (system UI). */
+	/** Headset doff/don. `hidden` → `visible` after ≥1.2s restarts the tutorial for whoever just put it on. Ignores `visible-blurred` (system UI). */
 	handleXrVisibility(state) {
 		const next = String(state || "visible");
 		this._xrVis = next;
@@ -2826,11 +2826,11 @@ export class GloveFightEngine {
 		if (this.xrWasHidden) {
 			const held = performance.now() - (this.xrHiddenAt || 0);
 			this.xrWasHidden = false;
-			if (held >= 1200 && this.xrActive) this.softResetToMenu("headset");
+			if (held >= 1200 && this.xrActive) this.softResetOnHeadsetDon("headset");
 		}
 	}
-	/** Stay in the XR session, dump the run, land on the in-headset menu, recapture eye height. */
-	softResetToMenu(reason) {
+	/** Stay in the XR session. New wearer: recapture height, wipe the run, start the tutorial. */
+	softResetOnHeadsetDon(reason) {
 		if (!this.xrActive) return;
 		if (this.poseCal) {
 			this.poseCal = null;
@@ -2840,18 +2840,12 @@ export class GloveFightEngine {
 			this.clearPoseLiveLabels();
 			this.clearPosePokeCursors();
 		}
-		const alreadyMenu = this.phase === "menu";
-		if (!alreadyMenu) this.resetRun();
-		this.xrIntroBeat = null;
-		this.countdownT = null;
-		this.xrIntroT = 0;
-		this.setPhase("menu");
-		this.layoutXrCountdownHud(true);
+		this.xrEyeLift = 0;
+		if (this.playerRig) this.playerRig.position.y = 0;
 		this._xrRecaptureEye = true;
 		this._xrRecaptureWait = 0.25;
-		this.paintXrHud(true);
-		this.emitHud();
-		console.info("[xr] soft reset to menu", reason || "");
+		this.startGame();
+		console.info("[xr] soft reset to tutorial", reason || "");
 	}
 	readXrViewerY() {
 		try {
@@ -8742,7 +8736,7 @@ export class GloveFightEngine {
 		if (this.xrActive) {
 			const now = performance.now();
 			if (this._xrLastFrameAt > 0 && this.xrPresentGrace <= 0 && !this.xrEntering && (now - this._xrLastFrameAt) > 2000) {
-				this.softResetToMenu("raf-gap");
+				this.softResetOnHeadsetDon("raf-gap");
 			}
 			this._xrLastFrameAt = now;
 		}
