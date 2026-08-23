@@ -99,8 +99,8 @@ import {
 
 const MAX_WAVES = 999; // endless prototype — UI still shows "loop" milestones
 const LOOP_LEN = 8; // champion banner every N waves, then harder
-/** XR play-space eye height (meters). Half of the old 1.55 desktop eye. */
-const XR_DESIGN_EYE = 0.775;
+/** Designed XR eye height (meters). Headset Y at tap is mapped onto this so 4ft and 7ft see the same world. */
+const XR_DESIGN_EYE = 1.55;
 const TUTORIAL_ORDER = ["wave", "punch", "slap", "poke", "heart", "enter", "countdown"];
 const TUTORIAL_SCRIPT = {
 	wave: {
@@ -353,6 +353,11 @@ export class GloveFightEngine {
 	xrEyeLift = 0;
 	xrRefSpace = "local";
 	xrUserEyeY = 0;
+	xrPlayScale = 1;
+	xrStartBtn = null;
+	xrStartPlate = null;
+	xrStartHover = false;
+	_xrStartHeld = false;
 	_xrVis = "visible";
 	_xrRecaptureEye = false;
 	_xrRecaptureWait = 0;
@@ -2544,8 +2549,8 @@ export class GloveFightEngine {
 			this._xrVis = session.visibilityState || "visible";
 			this.xrWasHidden = false;
 			this.xrHiddenAt = 0;
-			this._xrRecaptureEye = true;
-			this._xrRecaptureWait = 0.35;
+			this._xrRecaptureEye = false;
+			this._xrRecaptureWait = 0;
 			this._xrLastFrameAt = 0;
 			this.xrHeadsetOff = false;
 			this.xrResumeT = 0;
@@ -2561,6 +2566,10 @@ export class GloveFightEngine {
 			this.paintXrFpsHud(true);
 			if (this.playerRig) {
 				this.playerRig.position.set(0, 0, 0);
+				this.playerRig.rotation.set(0, 0, 0);
+				this.playerRig.scale.setScalar(1);
+				this.xrPlayScale = 1;
+				this.xrEyeLift = 0;
 				if (!this.playerRig.parent) this.scene.add(this.playerRig);
 				if (this.camera.parent !== this.playerRig) this.playerRig.add(this.camera);
 				this.camera.position.set(0, 0, 0);
@@ -2574,8 +2583,12 @@ export class GloveFightEngine {
 				this._calibrateQueued = false;
 				this.layoutXrEditorHud();
 				this.paintXrHud(true);
-			} else if (this.phase === "menu" || this.phase === "gameover") this.startGame();
-			else if (this.phase === "victory" || this.phase === "waveClear") this.continueFromWaveClear();
+			} else if (this.phase === "menu" || this.phase === "gameover") {
+				this.setPhase("menu");
+				this.ensureXrStartButton();
+				this.layoutXrCountdownHud(true);
+				this.paintXrHud(true);
+			} else if (this.phase === "victory" || this.phase === "waveClear") this.continueFromWaveClear();
 			else if (this.phase === "paused") this.setPhase("playing");
 			if (this.phase === "tutorial") {
 				this.layoutXrCountdownHud(true);
@@ -2801,6 +2814,7 @@ export class GloveFightEngine {
 		this._xrRecaptureWait = 0;
 		this._xrLastFrameAt = 0;
 		this.xrEyeLift = 0;
+		this.xrPlayScale = 1;
 		this.xrUserEyeY = 0;
 		this._xrVis = "visible";
 		this.xrHeadsetOff = false;
@@ -2827,6 +2841,11 @@ export class GloveFightEngine {
 			this.layoutXrCountdownHud(false);
 		}
 		if (this.xrFpsHud) this.xrFpsHud.visible = false;
+		if (this.xrStartBtn) this.xrStartBtn.visible = false;
+		if (this.playerRig) {
+			this.playerRig.scale.setScalar(1);
+			this.playerRig.rotation.set(0, 0, 0);
+		}
 		if (this.playerRig && this.camera.parent === this.playerRig) {
 			this.scene.add(this.camera);
 			this.camera.position.set(0, 1.55, 0);
@@ -2885,29 +2904,31 @@ export class GloveFightEngine {
 		try { this.audio.unlock(); this.audio.headsetOn(); } catch { /* */ }
 		this.beginHeadsetResume(reason);
 	}
-	/** Stay in the XR session. Show a welcome-back panel, recapture height, then restart the tutorial. */
+	/** Stay in the XR session. New wearer taps to lock height + facing, then tutorial. */
 	beginHeadsetResume(reason) {
 		if (!this.xrActive) return;
 		this.xrEyeLift = 0;
-		if (this.playerRig) this.playerRig.position.y = 0;
-		this._xrRecaptureEye = true;
-		this._xrRecaptureWait = 0.25;
-		this.xrResumeT = 2.6;
+		this.xrPlayScale = 1;
+		if (this.playerRig) {
+			this.playerRig.position.y = 0;
+			this.playerRig.scale.setScalar(1);
+			this.playerRig.rotation.set(0, 0, 0);
+		}
+		this._xrRecaptureEye = false;
+		this.xrResumeT = 0;
 		this.setPhase("menu");
+		this.ensureXrStartButton();
 		this.layoutXrCountdownHud(true);
 		this.paintXrHud(true);
 		this.emitHud();
-		console.info("[xr] headset on — resume panel", reason || "");
+		console.info("[xr] headset on — tap to start", reason || "");
 	}
 	tickXrHeadsetPresence(dt) {
 		if (!this.xrActive || this.xrEntering) return;
 		if (this.xrResumeT > 0) {
 			this.xrResumeT -= dt;
 			this.paintXrHud(false);
-			if (this.xrResumeT <= 0) {
-				this.xrResumeT = 0;
-				this.startGame();
-			}
+			if (this.xrResumeT <= 0) this.xrResumeT = 0;
 			return;
 		}
 		if (this.xrPresentGrace > 1.15) return;
@@ -3006,10 +3027,156 @@ export class GloveFightEngine {
 		return null;
 	}
 	applyXrEyeHeight(viewerY) {
-		const y = THREE.MathUtils.clamp(viewerY, -0.4, 2.5);
-		this.xrUserEyeY = y;
-		this.xrEyeLift = XR_DESIGN_EYE - y;
-		if (this.playerRig) this.playerRig.position.y = this.xrEyeLift;
+		this.lockXrPlaySpace(viewerY);
+	}
+	/** Map headset-to-floor onto a normal player's eyes, and yaw so this pose faces the ring. */
+	lockXrPlaySpace(viewerY = null) {
+		const measured = viewerY != null ? viewerY : this.readXrViewerY();
+		const y = typeof measured === "number" && Number.isFinite(measured) ? measured : 0;
+		const rig = this.playerRig;
+		if (!rig) return;
+		if (y >= 0.5) {
+			this.xrUserEyeY = y;
+			this.xrPlayScale = THREE.MathUtils.clamp(XR_DESIGN_EYE / y, 0.55, 2.0);
+			this.xrEyeLift = 0;
+		} else {
+			this.xrUserEyeY = XR_DESIGN_EYE;
+			this.xrPlayScale = 1;
+			this.xrEyeLift = 0;
+		}
+		rig.scale.setScalar(this.xrPlayScale);
+		const e = new THREE.Euler().setFromQuaternion(this.camera.quaternion, "YXZ");
+		rig.rotation.set(0, -e.y, 0);
+		rig.position.set(0, this.xrEyeLift, this.walkStartZ || 0);
+		console.info("[xr] play space locked", {
+			headsetY: +y.toFixed(3),
+			scale: +this.xrPlayScale.toFixed(3),
+			yaw: +(-e.y).toFixed(3),
+		});
+	}
+	ensureXrStartButton() {
+		if (this.xrStartBtn) return;
+		const g = new THREE.Group();
+		g.name = "xrStartBtn";
+		const plate = new THREE.Mesh(
+			new THREE.BoxGeometry(0.46, 0.17, 0.03),
+			new THREE.MeshStandardMaterial({
+				color: 0x141c28,
+				roughness: 0.38,
+				metalness: 0.22,
+				emissive: 0xffc44d,
+				emissiveIntensity: 0.32,
+			}),
+		);
+		plate.position.z = 0.012;
+		const canvas = document.createElement("canvas");
+		canvas.width = 1024;
+		canvas.height = 384;
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.minFilter = THREE.LinearFilter;
+		tex.magFilter = THREE.LinearFilter;
+		tex.generateMipmaps = false;
+		const face = new THREE.Mesh(
+			new THREE.PlaneGeometry(0.44, 0.155),
+			new THREE.MeshBasicMaterial({
+				map: tex,
+				transparent: true,
+				depthTest: false,
+				toneMapped: false,
+			}),
+		);
+		face.position.z = 0.03;
+		face.renderOrder = 22;
+		g.add(plate);
+		g.add(face);
+		g.position.set(0, -0.07, -0.5);
+		g.visible = false;
+		this.camera.add(g);
+		this.xrStartBtn = g;
+		this.xrStartPlate = plate;
+		this.xrStartFace = face;
+		this.xrStartTex = tex;
+		this.xrStartCanvas = canvas;
+		this.paintXrStartButton(false);
+	}
+	paintXrStartButton(hover) {
+		const c = this.xrStartCanvas;
+		if (!c) return;
+		const ctx = c.getContext("2d");
+		if (!ctx) return;
+		const W = c.width;
+		const H = c.height;
+		ctx.clearRect(0, 0, W, H);
+		ctx.fillStyle = hover ? "rgba(255, 196, 77, 0.22)" : "rgba(12, 20, 32, 0.12)";
+		ctx.strokeStyle = hover ? "rgba(255, 224, 138, 0.95)" : "rgba(255, 224, 138, 0.7)";
+		ctx.lineWidth = 10;
+		ctx.beginPath();
+		if (typeof ctx.roundRect === "function") ctx.roundRect(28, 28, W - 56, H - 56, 48);
+		else ctx.rect(28, 28, W - 56, H - 56);
+		ctx.fill();
+		ctx.stroke();
+		ctx.textAlign = "center";
+		ctx.textBaseline = "middle";
+		ctx.shadowColor = "rgba(6, 10, 18, 0.8)";
+		ctx.shadowBlur = 12;
+		ctx.fillStyle = "#ffe08a";
+		ctx.font = "bold 92px system-ui, Segoe UI, sans-serif";
+		ctx.fillText("TAP HERE TO START", W / 2, H * 0.46, W - 100);
+		ctx.shadowBlur = 0;
+		ctx.fillStyle = "rgba(247, 244, 238, 0.88)";
+		ctx.font = "36px system-ui, Segoe UI, sans-serif";
+		ctx.fillText("Locks height and facing", W / 2, H * 0.72, W - 120);
+		if (this.xrStartTex) this.xrStartTex.needsUpdate = true;
+	}
+	tickXrStartButton(dt) {
+		this.ensureXrStartButton();
+		const btn = this.xrStartBtn;
+		if (!btn) return;
+		const show = this.xrActive && this.phase === "menu" && !this.poseCal && !this.xrHeadsetOff;
+		btn.visible = !!show;
+		if (!show) {
+			this._xrStartHeld = false;
+			this.xrStartHover = false;
+			return;
+		}
+		btn.position.set(0, -0.07 + Math.sin(this.time * 2.2) * 0.012, -0.5);
+		btn.rotation.z = Math.sin(this.time * 1.1) * 0.02;
+		const plate = this.xrStartPlate;
+		plate.updateWorldMatrix(true, false);
+		const POKE_FRONT = 0.03;
+		const POKE_THROUGH = -0.04;
+		let hover = false;
+		let poking = false;
+		for (const side of ["R", "L"]) {
+			const tip = this.getIndexTipWorld(side);
+			if (!tip) continue;
+			const local = plate.worldToLocal(tip.clone());
+			const on = Math.abs(local.x) <= 0.25 && Math.abs(local.y) <= 0.1;
+			const depth = local.z;
+			if (!on || depth > 0.12 || depth < POKE_THROUGH) continue;
+			hover = true;
+			if (depth <= POKE_FRONT && depth >= POKE_THROUGH) poking = true;
+		}
+		if (hover !== this.xrStartHover) {
+			this.xrStartHover = hover;
+			this.paintXrStartButton(hover);
+			if (plate.material) plate.material.emissiveIntensity = hover ? 0.7 : 0.32;
+		}
+		if (poking) {
+			if (!this._xrStartHeld) {
+				this._xrStartHeld = true;
+				this.onXrStartTapped();
+			}
+		} else {
+			this._xrStartHeld = false;
+		}
+	}
+	onXrStartTapped() {
+		if (!this.xrActive || this.phase !== "menu") return;
+		if (this.xrStartBtn) this.xrStartBtn.visible = false;
+		this.lockXrPlaySpace();
+		this.startGame();
 	}
 	setForceXr(on) {
 		setForceXrEnabled(!!on);
@@ -5354,7 +5521,10 @@ export class GloveFightEngine {
 		this.waveWaving = false;
 		this.applyWalkLeverAmount(0);
 		this.setSpeedLeverEnabled(false);
-		if (this.playerRig) this.playerRig.position.set(0, this.xrActive ? (this.xrEyeLift || 0) : 0, this.walkStartZ);
+		if (this.playerRig) {
+			this.playerRig.position.set(0, this.xrActive ? (this.xrEyeLift || 0) : 0, this.walkStartZ);
+			if (this.xrActive) this.playerRig.scale.setScalar(this.xrPlayScale || 1);
+		}
 		this.spawnQueue = [];
 		this.waveEnemies = 0;
 		this.waveKills = 0;
@@ -5792,8 +5962,8 @@ export class GloveFightEngine {
 			foot = this._xrRecaptureEye ? "Matching your height…" : "Back to the tutorial";
 		} else if (phase === "menu") {
 			title = "GLOVE FIGHT";
-			sub = "Punch to start";
-			foot = this._xrRecaptureEye ? "Matching your height…" : "";
+			sub = this.xrActive ? "Tap the button to start" : "Punch to start";
+			foot = this.xrActive ? "We'll lock your height and facing" : "";
 		} else if (countdownLook) {
 			const beat = phase === "calibrate"
 				? String(this.countdownT != null ? Math.max(1, Math.ceil(this.countdownT)) : "3")
@@ -6223,7 +6393,6 @@ export class GloveFightEngine {
 		}
 		const group = new THREE.Group();
 		group.name = "remote_" + id;
-		group.scale.setScalar(0.5);
 		const body = new THREE.Mesh(
 			new THREE.CapsuleGeometry(0.22, 0.9, 4, 8),
 			new THREE.MeshStandardMaterial({ color: 0x3a3a48, roughness: 0.55, metalness: 0.15 }),
@@ -7807,10 +7976,7 @@ export class GloveFightEngine {
 		if (this.phase === "paused") return;
 		if (this.phase === "calibrate") return;
 		if ((this.xrResumeT || 0) > 0 || this.xrHeadsetOff) return;
-		if (this.phase === "menu" && this.xrActive) {
-			this.startGame();
-			return;
-		}
+		if (this.phase === "menu" && this.xrActive) return;
 		if (this.tutorialInputLocked()) return;
 		if (this.phase === "tutorial") {
 			if (this.tutorialLockMode === "heart" || this.tutorialLockMode === "wave" || this.tutorialStep === "wave" || this.tutorialStep === "enter" || this.tutorialStep === "countdown") return;
@@ -9023,6 +9189,7 @@ export class GloveFightEngine {
 				}
 			}
 			this.updateXRInput(dt);
+			this.tickXrStartButton(dt);
 			this.tickXrHeadsetPresence(dt);
 			if (this.phase === "playing") {
 				this.xrPrevSelectL = this.xrSelectL;
