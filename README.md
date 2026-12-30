@@ -2,6 +2,10 @@
 
 First-person beat-em-up: **Rock** punches, **Paper** slaps, **Scissors** pokes.
 
+First prototype video (11 August 2026): [watch on X](https://x.com/FaceForGames/status/2087266037704151517)
+- Later prototype video (18 August 2026): [watch on X](https://x.com/FaceForGames/status/2089759636874236041)
+- Later prototype video (22 August 2026): [watch on X](https://x.com/FaceForGames/status/2091205086579994754)
+
 Public title on [Face For Games](https://FaceForGames.com): **Glove Fight**, also called **Punch, Slap, Poke**.
 
 Desktop (mouse + WASD), mobile, webcam hand tracking, and **WebXR** (Quest, Pico, Vision Pro).
