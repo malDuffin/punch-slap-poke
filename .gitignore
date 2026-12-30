@@ -24,7 +24,6 @@ Thumbs.db
 screenshots/
 attachments/
 artifacts/
-AGENTS.md
 AGENTS.project.md
 
 # large MediaPipe binaries (loaded from CDN at runtime)
